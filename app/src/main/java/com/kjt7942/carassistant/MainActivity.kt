@@ -1462,6 +1462,26 @@ class MainActivity : Activity() {
     private fun hUrl(): String = aiPrefs().getString("hurl", "") ?: ""
     private fun hKey(): String = aiPrefs().getString("hkey", "") ?: ""
     private fun useHermes() = aiProv() == "hermes" && hUrl().isNotEmpty() && hKey().isNotEmpty()
+
+    // 주소를 OpenAI 호환 기본 주소(.../v1)로 맞춘다. 사용자가 /v1을 붙였든 안 붙였든 같게 동작해야 한다.
+    private fun hBase(): String {
+        var u = hUrl().trim().trimEnd('/')
+        if (u.isEmpty()) return ""
+        if (u.endsWith("/chat/completions")) u = u.removeSuffix("/chat/completions").trimEnd('/')
+        if (!Regex("/v[0-9]+$").containsMatchIn(u)) u += "/v1"
+        return u
+    }
+
+    // 헤르메스 주소가 Tailscale 주소(100.64~127.x.x.x 또는 *.ts.net)인지 — 이때는 VPN이 켜져 있어야 연결된다
+    private fun hIsTail(): Boolean {
+        val h = try { Uri.parse(hUrl()).host ?: "" } catch (e: Exception) { "" }
+        if (h.isEmpty()) return false
+        if (h.endsWith(".ts.net")) return true
+        val p = h.split(".").mapNotNull { it.toIntOrNull() }
+        return p.size == 4 && p[0] == 100 && p[1] in 64..127
+    }
+
+    private fun vpnOff(): Boolean = hIsTail() && !vpnUp()
     private var hSid = ""
     private var hSidAt = 0L
 
@@ -1808,11 +1828,13 @@ class MainActivity : Activity() {
 
     private fun hermesPost(msgs: JSONArray, timeoutMs: Int): Pair<Int, String> {
         ensureVpn(8000)
+        // VPN이 꺼진 채로 두면 연결 시간(10초)을 다 기다린 뒤에야 실패한다. 차 안에서는 바로 알려 준다.
+        if (vpnOff()) throw java.net.ConnectException("Tailscale VPN 꺼짐")
         val now = System.currentTimeMillis()
         if (hSid.isEmpty() || now - hSidAt > 15 * 60 * 1000) hSid = "car-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(java.util.Date(now))
         hSidAt = now
         val body = JSONObject().put("model", "hermes-agent").put("messages", msgs)
-        val c = URL(hUrl().trimEnd('/') + "/chat/completions").openConnection() as HttpURLConnection
+        val c = URL(hBase() + "/chat/completions").openConnection() as HttpURLConnection
         try {
             c.requestMethod = "POST"
             c.connectTimeout = 10000
@@ -1830,11 +1852,15 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun hermesErr(e: Exception): String = when (e) {
-        is java.net.SocketTimeoutException -> "헤르메스 응답 시간 초과 — 작업이 길거나 서버가 바쁩니다"
-        is java.net.ConnectException, is java.net.NoRouteToHostException, is java.net.UnknownHostException ->
-            "헤르메스 서버에 연결하지 못했습니다 — 차의 Tailscale이 켜져 있는지 확인해 주세요"
-        else -> "헤르메스 연결 실패: ${e.message}"
+    // 실패 이유를 차 안에서 바로 알아듣게: VPN이 꺼져 있으면 그것부터 알린다
+    private fun hermesErr(e: Exception): String {
+        val body = when (e) {
+            is java.net.SocketTimeoutException -> "헤르메스 응답 시간 초과 — 작업이 길거나 서버가 바쁩니다"
+            is java.net.ConnectException, is java.net.NoRouteToHostException, is java.net.UnknownHostException ->
+                "헤르메스 서버에 연결하지 못했습니다 — 서버가 꺼져 있거나 주소·포트가 맞지 않습니다"
+            else -> "헤르메스 연결 실패: ${e.message}"
+        }
+        return if (vpnOff()) "Tailscale VPN이 꺼져 있습니다 — 차에서 Tailscale 앱을 먼저 켜 주세요. ($body)" else body
     }
 
     private fun askHermes(msgs: JSONArray) {
@@ -1856,13 +1882,14 @@ class MainActivity : Activity() {
         val o = JSONObject()
         val t0 = System.currentTimeMillis()
         try {
-            val base = hUrl().trimEnd('/').removeSuffix("/v1")
+            ensureVpn(8000)
+            val base = hBase().removeSuffix("/v1")
             val c = URL("$base/health").openConnection() as HttpURLConnection
             c.connectTimeout = 8000; c.readTimeout = 8000
             val hc = try { c.responseCode } finally { c.disconnect() }
             o.put("health", hc)
             if (hc !in 200..299) {
-                o.put("ok", false).put("err", "서버 상태 확인 실패 ($hc)")
+                o.put("ok", false).put("err", (if (vpnOff()) "Tailscale VPN이 꺼져 있습니다 — Tailscale 앱을 먼저 켜 주세요. " else "") + "서버 상태 확인 실패 ($hc)")
             } else {
                 val msgs = JSONArray().put(JSONObject().put("role", "user").put("content", "연결 확인입니다. '연결됨'이라고만 짧게 답해 주세요."))
                 val (code, txt) = hermesPost(msgs, 90000)
