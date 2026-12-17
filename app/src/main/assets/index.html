@@ -1492,6 +1492,10 @@ html[data-dim="3"] .gd{opacity:.8}
   var INCOMPLETE=/(에게|한테|께|에서|에|을|를|은|는|와|과|랑|하고|으로|의|부터|까지|그리고|그런데|그래서|그러면|저기|해서|인데)$|^(전화|통화|문자)(\s*(해|해줘|걸어|걸어줘))?$/;
   window.onNativeSpeech=function(e){
     if(ovClosed)return;
+    /* AI 응답을 기다리는 중(aiPending)에 뒤늦게 도착한 음성 인식 이벤트(오류·준비·중간 결과·남은 결과)는 버린다.
+       이어 듣기를 멈춘 뒤 취소된 인식기의 onError나 늦은 재시도가 "음성 인식 실패"로 AI 대기 화면을 덮어쓰던 문제.
+       마이크를 새로 누르면(bVoice) aiPending=0이 되므로 새 질문에는 영향이 없다. */
+    if(aiPending>0&&!memoMode)return;
     clearTimeout(ovTimer);ttsWait=null;
     if(memoMode){
       if(e.type==='ready'||e.type==='partial'){ovShow('메모할 내용을 말씀하세요',e.text||'','말을 마치면 자동으로 저장됩니다');return}
@@ -2201,7 +2205,7 @@ html[data-dim="3"] .gd{opacity:.8}
     if(phTab==='rt'){pfOpen('rt');return}
     if(phTab==='mt'){pfOpen('mt');return}
     if(!A){return}
-    memoMode=true;ovClosed=false;retPending=false;retSkip=false;
+    memoMode=true;ovClosed=false;retPending=false;retSkip=false;aiPending=0;ohReq=false; /* 메모는 새로 듣는 것: 앞서 보낸 AI 요청의 늦은 답이 메모 화면을 덮지 않게 한다 */
     ovShow('메모할 내용을 말씀하세요','','');
     try{A.listen()}catch(e){memoMode=false;ovHide()}
   });

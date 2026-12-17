@@ -1152,6 +1152,15 @@ class MainActivity : Activity() {
     private var sttRetry = 0
     private var sttCancelled = false
     @Volatile private var sttIgnoreUntil = 0L  // 이어 듣기를 멈춘 직후 인식기가 보내는 뒤늦은 오류·결과를 무시
+    /* 인식 세대: 사용자가 마이크를 새로 누르거나 이어 듣기를 멈출 때(sttGen++) 번호가 올라간다.
+       그 전에 예약된 지연 재시도(postDelayed)와 늦게 도착한 콜백은 번호가 달라져 실행되지 않는다. */
+    private var sttGen = 0
+    /** 지금 듣고 있는 세대 (beginRecognition에서 기록). 콜백이 현재 세대 것인지 비교한다. */
+    private var sttListenGen = -1
+
+    /** 취소되었거나, 무시 구간이거나, 이미 지난 세대의 콜백이면 true (뒤늦은 신호를 JS로 보내지 않는다) */
+    private fun staleListen(): Boolean =
+        sttCancelled || sttListenGen != sttGen || System.currentTimeMillis() < sttIgnoreUntil
     private val focusRelease = Runnable { abandonFocus() }
     private var ducked = false
     private var focusReq: AudioFocusRequest? = null
@@ -1245,7 +1254,7 @@ class MainActivity : Activity() {
         val r = SpeechRecognizer.createSpeechRecognizer(this)
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                if (sttCancelled || System.currentTimeMillis() < sttIgnoreUntil) return
+                if (staleListen()) return
                 js("onNativeSpeech", speechEvent("ready", ""))
             }
 
@@ -1253,19 +1262,21 @@ class MainActivity : Activity() {
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {
-                if (sttCancelled || System.currentTimeMillis() < sttIgnoreUntil) return
+                if (staleListen()) return
                 js("onNativeSpeech", speechEvent("end", ""))
             }
 
             override fun onError(error: Int) {
-                if (sttCancelled || System.currentTimeMillis() < sttIgnoreUntil) return
+                if (staleListen()) return
                 // 11: 인식 서비스 연결 끊김, 5: 인식기 오류, 8: 사용 중 -> 인식기를 새로 만들어 한 번 자동 재시도
                 if ((error == 11 || error == SpeechRecognizer.ERROR_CLIENT ||
                         error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) && sttRetry < 1
                 ) {
                     sttRetry += 1
                     resetRecognizer()
-                    main.postDelayed({ startListening() }, 600)
+                    // 취소·새 질문으로 세대가 바뀌면 이 재시도는 살아나지 않는다.
+                    val g = sttGen
+                    main.postDelayed({ if (g == sttGen && !sttCancelled) startListening() }, 600)
                     return
                 }
                 if (error == 11) resetRecognizer()
@@ -1274,7 +1285,7 @@ class MainActivity : Activity() {
             }
 
             override fun onResults(results: Bundle?) {
-                if (sttCancelled || System.currentTimeMillis() < sttIgnoreUntil) return
+                if (staleListen()) return
                 sttRetry = 0
                 abandonFocus()
                 val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -1283,7 +1294,7 @@ class MainActivity : Activity() {
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
-                if (sttCancelled || System.currentTimeMillis() < sttIgnoreUntil) return
+                if (staleListen()) return
                 val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val text = if (list != null && list.isNotEmpty()) list[0] else ""
                 if (text.isNotEmpty()) js("onNativeSpeech", speechEvent("partial", text))
@@ -1307,9 +1318,11 @@ class MainActivity : Activity() {
             sttRetry = 0
             sttCancelled = false
             sttIgnoreUntil = 0L
+            sttGen++  // 새로 누른 질문: 앞서 예약된 재시도·늦은 콜백은 무효가 된다
         } else if (System.currentTimeMillis() < sttIgnoreUntil) {
             sttIgnoreUntil = 0L  // 이어 듣기를 다시 시작하면 무시 구간 해제
         }
+        val gen = sttGen
         if (!granted(Manifest.permission.RECORD_AUDIO)) {
             js("onNativeSpeech", speechEvent("error", "마이크 권한이 없습니다"))
             requestPermissions(perms, reqCode)
@@ -1329,17 +1342,19 @@ class MainActivity : Activity() {
         if (fromUser) {
             beep()
             main.postDelayed({
+                if (gen != sttGen || sttCancelled) return@postDelayed  // 그 사이 취소·새 질문이 들어옴
                 requestFocus()
-                beginRecognition(r)
+                beginRecognition(r, gen)
             }, 350)
         } else {
             requestFocus()
-            beginRecognition(r)
+            beginRecognition(r, gen)
         }
     }
 
-    private fun beginRecognition(r: SpeechRecognizer) {
-        if (sttCancelled) return
+    private fun beginRecognition(r: SpeechRecognizer, gen: Int = sttGen) {
+        if (sttCancelled || gen != sttGen) return
+        sttListenGen = gen  // 이 세대의 콜백만 JS로 보낸다
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
@@ -1351,6 +1366,7 @@ class MainActivity : Activity() {
         try {
             r.startListening(i)
         } catch (e: Exception) {
+            if (sttCancelled || gen != sttGen) return
             resetRecognizer()
             js("onNativeSpeech", speechEvent("error", "인식기를 시작하지 못했습니다"))
         }
@@ -2017,6 +2033,8 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun cancelListen() {
             main.post {
+                sttGen++  // 이 세대의 지연 재시도·늦은 콜백을 끊는다 (재시도가 살아나 뒤늦게 오류를 보내던 문제)
+                sttRetry = 0
                 sttIgnoreUntil = System.currentTimeMillis() + 2500
                 try { recognizer?.cancel() } catch (e: Exception) {}
                 abandonFocus()
