@@ -15,6 +15,7 @@ import android.bluetooth.BluetoothAdapter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.view.InputDevice
@@ -66,6 +67,7 @@ class MainActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val ioExec = Executors.newSingleThreadExecutor()
     private val aiExec = Executors.newSingleThreadExecutor()
+    private val ttsExec = Executors.newSingleThreadExecutor()
     private var keyProbe = false
     @Volatile private var dialPending = false
     private var mediaSession: MediaSession? = null
@@ -540,6 +542,9 @@ class MainActivity : Activity() {
         netCallback = null
         ioExec.shutdown()
         aiExec.shutdown()
+        ttsExec.shutdown()
+        speakGen++
+        stopServerSpeech()
         abandonFocus()
         abandonSpeakFocus()
         recognizer?.destroy()
@@ -1138,21 +1143,12 @@ class MainActivity : Activity() {
                     js("onNativeTtsReady", JSONObject().put("ko", ttsKo))
                     tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {}
-                        override fun onDone(utteranceId: String?) {
-                            js("onNativeTtsDone", JSONObject().put("id", utteranceId ?: ""))
-                            main.post { if (utteranceId == speakUttId) abandonSpeakFocus() }
-                        }
+                        override fun onDone(utteranceId: String?) { finishTts(utteranceId, false) }
 
                         @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
-                            js("onNativeTtsDone", JSONObject().put("id", utteranceId ?: ""))
-                            main.post { if (utteranceId == speakUttId) abandonSpeakFocus() }
-                        }
+                        override fun onError(utteranceId: String?) { finishTts(utteranceId, false) }
 
-                        override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                            js("onNativeTtsDone", JSONObject().put("id", utteranceId ?: "").put("stop", true))
-                            main.post { if (utteranceId == speakUttId) abandonSpeakFocus() }
-                        }
+                        override fun onStop(utteranceId: String?, interrupted: Boolean) { finishTts(utteranceId, true) }
                     })
                 }
             } }
@@ -1188,6 +1184,8 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             o.put("err", e.message ?: "")
         }
+        o.put("srv", srvEnabled()).put("srvVoice", srvVoice())
+        o.put("hermes", useHermes()).put("vpnOff", vpnOff())
         o.put("googleTts", try { packageManager.getPackageInfo("com.google.android.tts", 0); true } catch (e: Exception) { false })
         return o.toString()
     }
@@ -1197,6 +1195,238 @@ class MainActivity : Activity() {
     private val speakFocusRelease = Runnable { abandonSpeakFocus() }
     private var speakSeq = 0
     private var speakUttId = ""
+    private var ttsDoneId = ""
+
+    // ---- 서버 TTS (헤르메스 /audio/speech, edge-tts) ----
+    // 발화 세대: 새 speak()·stopSpeaking() 때 올라가고, 이전 서버 요청·지연 폴백·재생 결과를 버린다.
+    @Volatile private var speakGen = 0
+    // 서버 응답을 기다리는 중인 발화 세대 (-1이면 대기 없음)
+    @Volatile private var srvPendingGen = -1
+    private var srvFallback: Runnable? = null
+    private var srvCall: HttpURLConnection? = null
+    private val srvCallLock = Any()
+    private var srvPlayer: MediaPlayer? = null
+    private var serverTtsDownUntil = 0L
+    private val srvVoices = setOf("ko-KR-SunHiNeural", "ko-KR-InJoonNeural", "ko-KR-HyunsuMultilingualNeural")
+
+    private fun srvEnabled(): Boolean = ttsPrefs().getBoolean("srv", true)
+
+    private fun srvVoice(): String {
+        val v = ttsPrefs().getString("srvVoice", SRV_DEFAULT_VOICE) ?: SRV_DEFAULT_VOICE
+        return if (v in srvVoices) v else SRV_DEFAULT_VOICE
+    }
+
+    private fun ttsRate(): Float = ttsPrefs().getFloat("rate", 1.0f)
+
+    private fun srvCacheDir(): File {
+        val d = File(cacheDir, "tts")
+        if (!d.exists()) d.mkdirs()
+        return d
+    }
+
+    // 같은 텍스트·음성·빠르기의 MP3가 있으면 서버를 거치지 않고 바로 재생한다.
+    // 빠르기도 해시에 넣어 빠르기를 바꿨을 때 예전 속도 음성이 나오지 않게 한다.
+    private fun srvCacheFile(text: String, voice: String, speed: Float): File {
+        val key = voice + "|" + String.format(Locale.US, "%.2f", speed) + "|" + text
+        val md = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+        val h = md.take(16).joinToString("") { String.format(Locale.US, "%02x", it.toInt() and 0xFF) }
+        return File(srvCacheDir(), h + ".mp3")
+    }
+
+    private fun trimSrvCache() {
+        try {
+            val dir = srvCacheDir()
+            val all = dir.listFiles { f -> f.isFile && f.name.endsWith(".mp3") } ?: return
+            var total = 0L
+            all.sortedByDescending { it.lastModified() }.forEachIndexed { i, f ->
+                total += f.length()
+                if (i >= SRV_CACHE_MAX_FILES || total > SRV_CACHE_MAX_BYTES) {
+                    try { f.delete() } catch (e: Exception) {}
+                }
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun cancelPendingFallback() {
+        srvFallback?.let { try { main.removeCallbacks(it) } catch (e: Exception) {} }
+        srvFallback = null
+    }
+
+    private fun disconnectServerCall() {
+        synchronized(srvCallLock) {
+            val c = srvCall
+            srvCall = null
+            if (c != null) try { c.disconnect() } catch (e: Exception) {}
+        }
+    }
+
+    private fun releaseServerPlayer() {
+        val p = srvPlayer
+        srvPlayer = null
+        if (p == null) return
+        try { p.setOnCompletionListener(null) } catch (e: Exception) {}
+        try { p.setOnErrorListener(null) } catch (e: Exception) {}
+        try { if (p.isPlaying) p.stop() } catch (e: Exception) {}
+        try { p.release() } catch (e: Exception) {}
+    }
+
+    private fun stopServerSpeech() {
+        cancelPendingFallback()
+        srvPendingGen = -1
+        disconnectServerCall()
+        releaseServerPlayer()
+    }
+
+    // 사용자가 멈추거나 듣기를 닫을 때: 대기 중인 서버 요청·폴백·재생을 모두 취소한다.
+    // 세대를 올리므로 늦게 도착한 서버 응답은 버려지고, 대기 폴백도 기기 TTS를 울리지 않는다.
+    private fun stopAllSpeech() {
+        speakGen++
+        stopServerSpeech()
+        try { tts?.stop() } catch (e: Exception) {}
+        abandonSpeakFocus()
+    }
+
+    // 발화 하나당 완료 신호(onNativeTtsDone)를 한 번만 보낸다. 새 발화 뒤에 온 이전 발화의 신호는 버린다.
+    private fun finishTts(utteranceId: String?, stop: Boolean) {
+        val id = utteranceId ?: return
+        main.post {
+            if (id != speakUttId || id == ttsDoneId) return@post
+            ttsDoneId = id
+            js("onNativeTtsDone", JSONObject().put("id", id).put("stop", stop))
+            abandonSpeakFocus()
+        }
+    }
+
+    private fun speakDevice(text: String, id: String) {
+        val t = tts
+        if (ttsReady && ttsKo >= 0 && t != null) {
+            holdSpeakFocus()
+            if (t.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
+                abandonSpeakFocus()
+                finishTts(id, false)
+            }
+        } else {
+            abandonSpeakFocus()
+            finishTts(id, false)
+        }
+    }
+
+    private fun playServerFile(file: File, id: String, gen: Int, text: String): Boolean {
+        releaseServerPlayer()
+        return try {
+            val mp = MediaPlayer()
+            srvPlayer = mp
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            mp.setDataSource(file.absolutePath)
+            mp.setOnCompletionListener {
+                if (gen != speakGen) return@setOnCompletionListener
+                releaseServerPlayer()
+                finishTts(id, false)
+            }
+            mp.setOnErrorListener { _, _, _ ->
+                releaseServerPlayer()
+                if (gen == speakGen) {
+                    // 깨진 파일은 캐시에서 지우고 기기 TTS로 대신 읽어 준다
+                    try { file.delete() } catch (e: Exception) {}
+                    speakDevice(text, id)
+                }
+                true
+            }
+            mp.prepare()
+            mp.start()
+            true
+        } catch (e: Exception) {
+            releaseServerPlayer()
+            try { file.delete() } catch (e2: Exception) {}
+            false
+        }
+    }
+
+    private fun requestServerTts(
+        base: String, key: String, text: String, voice: String, speed: Float,
+        gen: Int, id: String, cache: File
+    ) {
+        var ok = false
+        var created = false
+        val tmp = File(cache.parentFile, cache.name + ".part")
+        try {
+            if (gen != speakGen || srvPendingGen != gen) return
+            val c = URL(base + "/audio/speech").openConnection() as HttpURLConnection
+            synchronized(srvCallLock) {
+                if (gen != speakGen || srvPendingGen != gen) {
+                    try { c.disconnect() } catch (e: Exception) {}
+                    return
+                }
+                srvCall = c
+            }
+            try {
+                c.requestMethod = "POST"
+                c.connectTimeout = SRV_TIMEOUT_MS
+                c.readTimeout = SRV_TIMEOUT_MS
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.setRequestProperty("Authorization", "Bearer $key")
+                val body = JSONObject()
+                    .put("model", "edge-tts")
+                    .put("voice", voice)
+                    .put("input", text)
+                    .put("response_format", "mp3")
+                    .put("speed", speed.toDouble())
+                c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = c.responseCode
+                if (code in 200..299) {
+                    val ct = c.contentType ?: ""
+                    val bytes = c.inputStream.use { it.readBytes() }
+                    if (bytes.isNotEmpty() && !ct.contains("json", true) && !ct.startsWith("text/", true)) {
+                        cache.parentFile?.let { if (!it.exists()) it.mkdirs() }
+                        tmp.outputStream().use { it.write(bytes) }
+                        if (cache.exists()) cache.delete()
+                        if (!tmp.renameTo(cache)) {
+                            tmp.copyTo(cache, overwrite = true)
+                            tmp.delete()
+                        }
+                        created = true
+                        ok = true
+                        trimSrvCache()
+                    }
+                }
+            } finally {
+                try { c.disconnect() } catch (e: Exception) {}
+                synchronized(srvCallLock) { if (srvCall === c) srvCall = null }
+            }
+        } catch (e: Exception) {
+        } finally {
+            try { if (tmp.exists()) tmp.delete() } catch (e: Exception) {}
+        }
+        main.post { onServerTtsResult(text, gen, id, cache, ok, created) }
+    }
+
+    private fun onServerTtsResult(text: String, gen: Int, id: String, cache: File, ok: Boolean, created: Boolean) {
+        if (gen != speakGen || srvPendingGen != gen) {
+            // 새 발화·중지·폴백 뒤에 도착한 늦은 응답은 버린다
+            if (created) try { cache.delete() } catch (e: Exception) {}
+            return
+        }
+        cancelPendingFallback()
+        srvPendingGen = -1
+        if (ok) {
+            serverTtsDownUntil = 0L
+            if (playServerFile(cache, id, gen, text)) return
+            try { cache.delete() } catch (e: Exception) {}
+            speakDevice(text, id)
+        } else {
+            // 404/405/500·연결 실패·타임아웃: 5분 동안 서버 시도를 멈추고 지금은 기기 TTS로
+            serverTtsDownUntil = System.currentTimeMillis() + SRV_DOWN_MS
+            if (created) try { cache.delete() } catch (e: Exception) {}
+            speakDevice(text, id)
+        }
+    }
 
     private fun holdSpeakFocus() {
         try {
@@ -1232,13 +1462,46 @@ class MainActivity : Activity() {
     }
 
     private fun speak(text: String) {
-        val t = tts
-        if (ttsReady && ttsKo >= 0 && t != null) {
-            val id = "cmd-" + (++speakSeq)
-            speakUttId = id
-            holdSpeakFocus()
-            if (t.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) abandonSpeakFocus()
+        val gen = ++speakGen
+        val id = "cmd-" + (++speakSeq)
+        speakUttId = id
+        ttsDoneId = ""
+        // 새 발화가 들어오면 이전 서버 요청·대기 폴백·재생기·기기 TTS를 정리한다
+        stopServerSpeech()
+        try { tts?.stop() } catch (e: Exception) {}
+
+        val srvOk = !destroyed && text.isNotBlank() && srvEnabled() && useHermes() && !vpnOff() &&
+            System.currentTimeMillis() >= serverTtsDownUntil
+        if (!srvOk) {
+            speakDevice(text, id)
+            return
         }
+        val voice = srvVoice()
+        val speed = ttsRate().coerceIn(0.85f, 1.3f)
+        val cache = srvCacheFile(text, voice, speed)
+        if (cache.exists() && cache.length() > 0) {
+            // 캐시된 문장은 서버를 기다리지 않고 바로 재생한다
+            try { cache.setLastModified(System.currentTimeMillis()) } catch (e: Exception) {}
+            holdSpeakFocus()
+            if (playServerFile(cache, id, gen, text)) return
+        }
+
+        val base = hBase()
+        val key = hKey()
+        holdSpeakFocus()
+        srvPendingGen = gen
+        val fb = Runnable {
+            if (destroyed || gen != speakGen || srvPendingGen != gen) return@Runnable
+            srvPendingGen = -1
+            srvFallback = null
+            disconnectServerCall()
+            // 2.5초 안에 오디오가 준비되지 않으면 서버 실패로 보고 5분 회로 차단 뒤 기기 TTS로 폴백
+            serverTtsDownUntil = System.currentTimeMillis() + SRV_DOWN_MS
+            speakDevice(text, id)
+        }
+        srvFallback = fb
+        main.postDelayed(fb, SRV_WAIT_MS)
+        ttsExec.execute { requestServerTts(base, key, text, voice, speed, gen, id, cache) }
     }
 
     // ---------- 음성 인식 ----------
@@ -2224,16 +2487,12 @@ class MainActivity : Activity() {
             main.post {
                 // 사용자가 닫기를 눌렀다: 이후 오는 오류·결과·자동 재시도를 모두 무시한다.
                 sttCancelled = true
-                try {
-                    tts?.stop()
-                } catch (e: Exception) {
-                }
+                stopAllSpeech()
                 try {
                     recognizer?.cancel()
                 } catch (e: Exception) {
                 }
                 abandonFocus()
-                abandonSpeakFocus()
             }
         }
 
@@ -2256,10 +2515,7 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun stopSpeaking() {
-            main.post {
-                try { tts?.stop() } catch (e: Exception) { }
-                abandonSpeakFocus()
-            }
+            main.post { stopAllSpeech() }
         }
 
         @JavascriptInterface
@@ -2290,6 +2546,17 @@ class MainActivity : Activity() {
                 ttsPrefs().edit().putString("voice", name).apply()
                 if (name.isEmpty()) tts?.setLanguage(Locale.KOREAN) else applyTtsPrefs()
             }
+        }
+
+        @JavascriptInterface
+        fun setTtsServer(on: Boolean) {
+            main.post { ttsPrefs().edit().putBoolean("srv", on).apply() }
+        }
+
+        @JavascriptInterface
+        fun setTtsServerVoice(name: String) {
+            if (name !in srvVoices) return
+            main.post { ttsPrefs().edit().putString("srvVoice", name).apply() }
         }
 
         @JavascriptInterface
@@ -2908,5 +3175,14 @@ class MainActivity : Activity() {
             }
             return o.toString()
         }
+    }
+
+    companion object {
+        private const val SRV_DEFAULT_VOICE = "ko-KR-SunHiNeural"
+        private const val SRV_WAIT_MS = 2500L          // 첫 소리 지연 제한: 이 안에 준비 안 되면 기기 TTS로 폴백
+        private const val SRV_TIMEOUT_MS = 2500        // 서버 연결·응답 타임아웃(ms)
+        private const val SRV_DOWN_MS = 5 * 60 * 1000L // 실패 뒤 5분 회로 차단
+        private const val SRV_CACHE_MAX_FILES = 200
+        private const val SRV_CACHE_MAX_BYTES = 50L * 1024 * 1024
     }
 }
