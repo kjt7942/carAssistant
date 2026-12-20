@@ -1207,13 +1207,52 @@ class MainActivity : Activity() {
     private val srvCallLock = Any()
     private var srvPlayer: MediaPlayer? = null
     private var serverTtsDownUntil = 0L
-    private val srvVoices = setOf("ko-KR-SunHiNeural", "ko-KR-InJoonNeural", "ko-KR-HyunsuMultilingualNeural")
+    // "pickle"은 피클 통화 목소리로 미리 만든 고정 멘트용. 그 외 문장은 서버 음성(선희)으로 말한다.
+    private val srvVoices = setOf("pickle", "ko-KR-SunHiNeural", "ko-KR-InJoonNeural", "ko-KR-HyunsuMultilingualNeural")
+    @Volatile private var fixedVoiceMap: Map<String, String>? = null
 
     private fun srvEnabled(): Boolean = ttsPrefs().getBoolean("srv", true)
 
     private fun srvVoice(): String {
         val v = ttsPrefs().getString("srvVoice", SRV_DEFAULT_VOICE) ?: SRV_DEFAULT_VOICE
         return if (v in srvVoices) v else SRV_DEFAULT_VOICE
+    }
+
+    private fun serverVoiceName(): String = if (srvVoice() == "pickle") "ko-KR-SunHiNeural" else srvVoice()
+
+    // 앱에 넣어 둔 피클 통화 목소리 고정 멘트가 있으면 파일 이름을 돌려준다.
+    private fun fixedVoiceAsset(text: String): String? {
+        val m = fixedVoiceMap ?: try {
+            val o = JSONObject(assets.open("tts/index.json").bufferedReader().use { it.readText() })
+            val h = HashMap<String, String>()
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                h[k] = o.optString(k)
+            }
+            fixedVoiceMap = h
+            h
+        } catch (e: Exception) {
+            val h = emptyMap<String, String>()
+            fixedVoiceMap = h
+            h
+        }
+        return m[text.trim()]
+    }
+
+    private fun playFixedAsset(assetName: String, id: String, gen: Int, text: String): Boolean {
+        val dir = File(cacheDir, "tts-fixed")
+        if (!dir.exists()) dir.mkdirs()
+        val f = File(dir, assetName)
+        if (!f.exists() || f.length() <= 0L) {
+            try {
+                assets.open("tts/$assetName").use { input -> f.outputStream().use { input.copyTo(it) } }
+            } catch (e: Exception) {
+                try { if (f.exists()) f.delete() } catch (e2: Exception) {}
+                return false
+            }
+        }
+        return playServerFile(f, id, gen, text)
     }
 
     private fun ttsRate(): Float = ttsPrefs().getFloat("rate", 1.0f)
@@ -1470,20 +1509,29 @@ class MainActivity : Activity() {
         stopServerSpeech()
         try { tts?.stop() } catch (e: Exception) {}
 
+        // 피클 통화 목소리로 미리 만든 고정 멘트가 있으면 서버를 기다리지 않고 바로 재생한다.
+        if (srvEnabled()) {
+            val fixed = fixedVoiceAsset(text)
+            if (fixed != null) {
+                holdSpeakFocus()
+                if (playFixedAsset(fixed, id, gen, text)) return
+            }
+        }
+
         val srvOk = !destroyed && text.isNotBlank() && srvEnabled() && useHermes() && !vpnOff() &&
             System.currentTimeMillis() >= serverTtsDownUntil
-        if (!srvOk) {
-            speakDevice(text, id)
-            return
-        }
-        val voice = srvVoice()
+        val voice = serverVoiceName()
         val speed = ttsRate().coerceIn(0.85f, 1.3f)
         val cache = srvCacheFile(text, voice, speed)
-        if (cache.exists() && cache.length() > 0) {
-            // 캐시된 문장은 서버를 기다리지 않고 바로 재생한다
+        // 서버가 잠시 막혀 있어도 이미 받아 둔 문장은 즉시 재생한다.
+        if (srvEnabled() && cache.exists() && cache.length() > 0) {
             try { cache.setLastModified(System.currentTimeMillis()) } catch (e: Exception) {}
             holdSpeakFocus()
             if (playServerFile(cache, id, gen, text)) return
+        }
+        if (!srvOk) {
+            speakDevice(text, id)
+            return
         }
 
         val base = hBase()
@@ -3178,7 +3226,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
-        private const val SRV_DEFAULT_VOICE = "ko-KR-SunHiNeural"
+        private const val SRV_DEFAULT_VOICE = "pickle"
         private const val SRV_WAIT_MS = 2500L          // 첫 소리 지연 제한: 이 안에 준비 안 되면 기기 TTS로 폴백
         private const val SRV_TIMEOUT_MS = 2500        // 서버 연결·응답 타임아웃(ms)
         private const val SRV_DOWN_MS = 5 * 60 * 1000L // 실패 뒤 5분 회로 차단
