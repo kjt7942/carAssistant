@@ -544,6 +544,8 @@ class MainActivity : Activity() {
         abandonSpeakFocus()
         recognizer?.destroy()
         recognizer = null
+        stopK100()
+        k100Exec.shutdownNow()
         tts?.shutdown()
         tts = null
         try {
@@ -1231,10 +1233,112 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------- k100 음성 (사용자 서버의 TTS, Tailscale 안쪽) ----------
+    // 주소는 헤르메스 주소의 호스트에 포트 8801을 붙여 만든다(코드에 주소를 박지 않는다). 헤르메스를 Tailscale 주소로 쓸 때만 켜진다.
+    private val k100Exec = Executors.newSingleThreadExecutor()
+    @Volatile private var k100Gen = 0
+    @Volatile private var k100Track: android.media.AudioTrack? = null
+    @Volatile private var k100DownUntil = 0L  // 서버가 안 닿았을 때 잠시 건너뛰어 지연을 막는다
+
+    private fun k100Url(): String {
+        if (!useHermes() || !hIsTail()) return ""
+        val h = try { Uri.parse(hUrl()).host ?: "" } catch (e: Exception) { "" }
+        return if (h.isEmpty()) "" else "http://$h:8801/v1/audio/speech"
+    }
+
+    private fun stopK100() {
+        k100Gen++
+        try { k100Track?.let { it.pause(); it.flush() } } catch (e: Exception) { }
+    }
+
+    /** k100으로 읽는다. 시작도 못 하고 실패하면 false를 돌려줘 호출한 쪽이 기본 음성으로 되돌아가게 한다 */
+    private fun k100Play(url: String, text: String, gen: Int): Boolean {
+        var track: android.media.AudioTrack? = null
+        var c: HttpURLConnection? = null
+        try {
+            c = URL(url).openConnection() as HttpURLConnection
+            c.connectTimeout = 3000; c.readTimeout = 20000
+            c.requestMethod = "POST"; c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write(JSONObject().put("input", text).put("response_format", "wav").toString().toByteArray()) }
+            if (c.responseCode != 200) return false
+            val inp = c.inputStream
+            val hd = ByteArray(44)
+            var n = 0
+            while (n < 44) { val r = inp.read(hd, n, 44 - n); if (r < 0) return false; n += r }
+            val sr = java.nio.ByteBuffer.wrap(hd, 24, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+            if (sr !in 8000..48000) return false
+            val min = android.media.AudioTrack.getMinBufferSize(sr, android.media.AudioFormat.CHANNEL_OUT_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT)
+            track = android.media.AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setAudioFormat(android.media.AudioFormat.Builder().setSampleRate(sr).setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO).build())
+                .setBufferSizeInBytes(maxOf(min, sr / 2 * 2)).setTransferMode(android.media.AudioTrack.MODE_STREAM).build()
+            // 첫 소리가 준비될 때까지 기다린 뒤 재생을 시작한다(그 전에 실패하면 기본 음성으로 되돌아간다)
+            val buf = ByteArray(8192)
+            var started = false
+            while (true) {
+                val r = inp.read(buf)
+                if (r < 0) break
+                if (gen != k100Gen) { track.release(); return true }
+                if (!started) { started = true; k100Track = track; track.play() }
+                var off = 0
+                while (off < r) {
+                    val w = track.write(buf, off, r - off)
+                    if (w <= 0) throw RuntimeException("write $w")
+                    off += w
+                }
+            }
+            if (!started) return false
+            // 남은 소리가 다 나올 때까지 기다린다
+            var last = -1; var same = 0
+            while (gen == k100Gen && same < 6) {
+                val p = track.playbackHeadPosition
+                if (p == last) same++ else { same = 0; last = p }
+                Thread.sleep(120)
+            }
+            return true
+        } catch (e: Throwable) {
+            return track?.let { k100Track === it } == true  // 소리가 이미 나갔다면 되돌아가지 않는다
+        } finally {
+            try { c?.disconnect() } catch (e: Throwable) { }
+            try { track?.let { if (k100Track === it) k100Track = null; it.release() } } catch (e: Throwable) { }
+        }
+    }
+
     private fun speak(text: String) {
+        val u = k100Url()
+        if (u.isNotEmpty() && text.length <= 500 && System.currentTimeMillis() >= k100DownUntil) {
+            val id = "cmd-" + (++speakSeq)
+            speakUttId = id
+            holdSpeakFocus()
+            try { tts?.stop() } catch (e: Exception) { }
+            stopK100()
+            val gen = k100Gen
+            k100Exec.execute {
+                val ok = try { k100Play(u, text, gen) } catch (e: Throwable) { false }
+                main.post {
+                    if (destroyed) return@post
+                    if (!ok && gen == k100Gen) {
+                        k100DownUntil = System.currentTimeMillis() + 60000
+                        speakSystem(text, id)  // k100 서버에 못 닿으면 기존 음성으로
+                    } else if (gen == k100Gen) {
+                        js("onNativeTtsDone", JSONObject().put("id", id))
+                        if (id == speakUttId) abandonSpeakFocus()
+                    } else {
+                        js("onNativeTtsDone", JSONObject().put("id", id).put("stop", true))
+                    }
+                }
+            }
+            return
+        }
+        stopK100()
+        speakSystem(text, null)
+    }
+
+    private fun speakSystem(text: String, reuseId: String?) {
         val t = tts
         if (ttsReady && ttsKo >= 0 && t != null) {
-            val id = "cmd-" + (++speakSeq)
+            val id = reuseId ?: ("cmd-" + (++speakSeq))
             speakUttId = id
             holdSpeakFocus()
             if (t.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) abandonSpeakFocus()
@@ -2228,6 +2332,7 @@ class MainActivity : Activity() {
                     tts?.stop()
                 } catch (e: Exception) {
                 }
+                stopK100()
                 try {
                     recognizer?.cancel()
                 } catch (e: Exception) {
@@ -2258,6 +2363,7 @@ class MainActivity : Activity() {
         fun stopSpeaking() {
             main.post {
                 try { tts?.stop() } catch (e: Exception) { }
+                stopK100()
                 abandonSpeakFocus()
             }
         }
