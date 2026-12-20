@@ -6,4 +6,5 @@
 -keep class com.kjt7942.carassistant.MainActivity { *; }
 -keep class com.kjt7942.carassistant.MainActivity$Bridge { *; }
 -keep class com.kjt7942.carassistant.UpdatedReceiver { *; }
+-keep class com.kjt7942.carassistant.KeepAliveService { *; }
 -dontobfuscate

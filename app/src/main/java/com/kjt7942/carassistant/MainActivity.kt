@@ -37,6 +37,7 @@ import android.speech.tts.TextToSpeech
 import android.view.View
 import android.view.WindowManager
 import android.view.ViewGroup
+import android.widget.Toast
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -101,6 +102,7 @@ class MainActivity : Activity() {
     private var checking = false
     private var checkFails = 0
     private var checkPending = false
+    private var vpnNoticeShown = false
     private var autoPromptedVer = 0
     private var installWaitVer = 0
     private var stillCount = 0
@@ -154,22 +156,45 @@ class MainActivity : Activity() {
         pairSock = null
     }
 
+    private fun isPrivateIpv4(h: String): Boolean {
+        val p = h.split(".")
+        if (p.size != 4) return false
+        val a = p[0].toIntOrNull() ?: return false
+        val b = p[1].toIntOrNull() ?: return false
+        return a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31)
+    }
+
     private fun localIps(): String {
-        val out = ArrayList<String>()
+        val all = ArrayList<Pair<String, String>>()
         try {
             val en = java.net.NetworkInterface.getNetworkInterfaces()
             while (en.hasMoreElements()) {
                 val ni = en.nextElement()
                 if (!ni.isUp || ni.isLoopback) continue
+                val name = ni.name.lowercase(Locale.ROOT)
+                // VPN(tun)·셀룰러(rmnet/ccmni)·가상 인터페이스는 폰 연결 주소로 쓰지 않는다
+                if (name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("rmnet") ||
+                    name.startsWith("ccmni") || name.startsWith("dummy") || name.startsWith("sit") ||
+                    name.startsWith("ip6tnl")
+                ) continue
                 val ad = ni.inetAddresses
                 while (ad.hasMoreElements()) {
                     val a = ad.nextElement()
-                    if (a is java.net.Inet4Address && !a.isLoopbackAddress) out.add(a.hostAddress ?: "")
+                    if (a is java.net.Inet4Address && !a.isLoopbackAddress) {
+                        val host = a.hostAddress ?: continue
+                        all.add(Pair(name, host))
+                    }
                 }
             }
         } catch (e: Exception) {
         }
-        return out.filter { it.isNotEmpty() }.joinToString(",")
+        // 핫스팟·Wi-Fi·유선 인터페이스를 우선하고, 없을 때만 사설망 주소를 쓴다
+        val preferred = all.filter { (n, _) ->
+            n.startsWith("wlan") || n.startsWith("ap") || n.startsWith("swlan") ||
+                n.startsWith("softap") || n.startsWith("eth")
+        }
+        val chosen = if (preferred.isNotEmpty()) preferred else all.filter { (_, h) -> isPrivateIpv4(h) }
+        return chosen.map { it.second }.distinct().joinToString(",")
     }
 
     private val pairPage = """<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>차량 비서 연결</title>
@@ -343,6 +368,10 @@ class MainActivity : Activity() {
 
         web = WebView(this)
         setContentView(web)
+        try {
+            startForegroundService(Intent(this, KeepAliveService::class.java))
+        } catch (e: Exception) {
+        }
         web.setBackgroundColor(0xFF05070A.toInt())
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
@@ -437,8 +466,8 @@ class MainActivity : Activity() {
         Thread { ensureVpn(0) }.start()
         if (!btHubOk) btHubKeepTrying()
         super.onResume()
-        try { web.onResume() } catch (e: Exception) {}
         inFront = true
+        try { web.onResume() } catch (e: Exception) {}
         applyFullscreen()
         startLocation()
         // 절전에서 깨어났으면(다시 시동) 한 번 확인한다. 같은 시동 안에서는 다시 확인하지 않는다.
@@ -464,6 +493,12 @@ class MainActivity : Activity() {
     override fun onPause() {
         inFront = false
         setKeyProbe(false)
+        // 화면을 벗어나면 마이크를 닫는다. 돌아와서 다시 누르면 startListening(true)가 새 세션으로 시작한다.
+        sttGen++
+        sttRetry = 0
+        sttCancelled = true
+        sttIgnoreUntil = System.currentTimeMillis() + 2500
+        try { recognizer?.cancel() } catch (e: Exception) {}
         abandonFocus()
         stopLocation()
         // 화면 그리기·애니메이션만 쉰다 (자바스크립트는 계속 돌아 전화·문자 알림과 루틴은 그대로 동작)
@@ -476,6 +511,9 @@ class MainActivity : Activity() {
         getSharedPreferences("ui", MODE_PRIVATE).getBoolean("tsOff", resources.configuration.smallestScreenWidthDp < 600)
 
     override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) {
+            try { stopService(Intent(this, KeepAliveService::class.java)) } catch (e: Exception) {}
+        }
         if (!isChangingConfigurations && tsOffOnExit()) {
             try {
                 sendBroadcast(Intent("com.tailscale.ipn.DISCONNECT_VPN").setClassName("com.tailscale.ipn", "com.tailscale.ipn.IPNReceiver"))
@@ -503,6 +541,7 @@ class MainActivity : Activity() {
         ioExec.shutdown()
         aiExec.shutdown()
         abandonFocus()
+        abandonSpeakFocus()
         recognizer?.destroy()
         recognizer = null
         tts?.shutdown()
@@ -615,8 +654,8 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun openConn(url: String): HttpURLConnection {
-        val c = URL(url).openConnection() as HttpURLConnection
+    private fun openConn(url: String, net: android.net.Network? = null): HttpURLConnection {
+        val c = (if (net != null) net.openConnection(URL(url)) else URL(url).openConnection()) as HttpURLConnection
         c.connectTimeout = 15000
         c.readTimeout = 30000
         c.setRequestProperty("Cache-Control", "no-cache")
@@ -624,8 +663,8 @@ class MainActivity : Activity() {
         return c
     }
 
-    private fun httpGet(url: String): ByteArray {
-        val c = openConn(url)
+    private fun httpGetVia(url: String, net: android.net.Network?): ByteArray {
+        val c = openConn(url, net)
         try {
             if (c.responseCode != 200) throw RuntimeException("HTTP ${c.responseCode}")
             return c.inputStream.use { it.readBytes() }
@@ -634,10 +673,22 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun download(url: String, dest: File, onProgress: (Int) -> Unit) {
+    private fun httpGet(url: String): ByteArray {
+        // 업데이트 확인·화면 다운로드는 VPN을 거치지 않는 망을 먼저 쓰고, 실패하면 기본 경로로 돌아간다.
+        val net = try { plainNetwork() } catch (e: Exception) { null }
+        if (net != null) {
+            try {
+                return httpGetVia(url, net)
+            } catch (e: Exception) {
+            }
+        }
+        return httpGetVia(url, null)
+    }
+
+    private fun downloadVia(url: String, dest: File, net: android.net.Network?, onProgress: (Int) -> Unit) {
         dest.parentFile?.mkdirs()
         val tmp = File(dest.path + ".tmp")
-        val c = openConn(url)
+        val c = openConn(url, net)
         try {
             if (c.responseCode != 200) throw RuntimeException("HTTP ${c.responseCode}")
             val total = c.contentLengthLong
@@ -663,9 +714,24 @@ class MainActivity : Activity() {
             }
             if (dest.exists()) dest.delete()
             if (!tmp.renameTo(dest)) throw RuntimeException("파일 저장 실패")
+        } catch (e: Exception) {
+            try { tmp.delete() } catch (e2: Exception) {}
+            throw e
         } finally {
             c.disconnect()
         }
+    }
+
+    private fun download(url: String, dest: File, onProgress: (Int) -> Unit) {
+        val net = try { plainNetwork() } catch (e: Exception) { null }
+        if (net != null) {
+            try {
+                downloadVia(url, dest, net, onProgress)
+                return
+            } catch (e: Exception) {
+            }
+        }
+        downloadVia(url, dest, null, onProgress)
     }
 
     private fun sha256(bytes: ByteArray): String =
@@ -1074,15 +1140,18 @@ class MainActivity : Activity() {
                         override fun onStart(utteranceId: String?) {}
                         override fun onDone(utteranceId: String?) {
                             js("onNativeTtsDone", JSONObject().put("id", utteranceId ?: ""))
+                            main.post { if (utteranceId == speakUttId) abandonSpeakFocus() }
                         }
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
                             js("onNativeTtsDone", JSONObject().put("id", utteranceId ?: ""))
+                            main.post { if (utteranceId == speakUttId) abandonSpeakFocus() }
                         }
 
                         override fun onStop(utteranceId: String?, interrupted: Boolean) {
                             js("onNativeTtsDone", JSONObject().put("id", utteranceId ?: "").put("stop", true))
+                            main.post { if (utteranceId == speakUttId) abandonSpeakFocus() }
                         }
                     })
                 }
@@ -1123,10 +1192,52 @@ class MainActivity : Activity() {
         return o.toString()
     }
 
+    private var speakFocusReq: AudioFocusRequest? = null
+    private var speakFocusHeld = false
+    private val speakFocusRelease = Runnable { abandonSpeakFocus() }
+    private var speakSeq = 0
+    private var speakUttId = ""
+
+    private fun holdSpeakFocus() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (speakFocusReq == null) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                speakFocusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener { }
+                    .build()
+            }
+            if (!speakFocusHeld) {
+                speakFocusHeld = am.requestAudioFocus(speakFocusReq!!) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            }
+        } catch (e: Exception) {
+        }
+        main.removeCallbacks(speakFocusRelease)
+        main.postDelayed(speakFocusRelease, 90000)
+    }
+
+    private fun abandonSpeakFocus() {
+        main.removeCallbacks(speakFocusRelease)
+        if (!speakFocusHeld) return
+        speakFocusHeld = false
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            speakFocusReq?.let { am.abandonAudioFocusRequest(it) }
+        } catch (e: Exception) {
+        }
+    }
+
     private fun speak(text: String) {
         val t = tts
         if (ttsReady && ttsKo >= 0 && t != null) {
-            t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "cmd")
+            val id = "cmd-" + (++speakSeq)
+            speakUttId = id
+            holdSpeakFocus()
+            if (t.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) abandonSpeakFocus()
         }
     }
 
@@ -1168,9 +1279,9 @@ class MainActivity : Activity() {
     private var resumePending = false
 
     // 소리 처리 설정 (차량 라디오가 어떤 방식에 반응하는지 시험하려고 선택 가능하게 둔다)
-    //  duck: 0 그대로 / 1 볼륨 0으로 낮췄다가 복구 / 2 오디오 포커스 요청
+    //  duck: 0 그대로 / 1 볼륨 0으로 낮췄다가 복구 / 2 오디오 포커스 / 3 볼륨을 30%로만 낮췄다가 복구
     //  resume: 인식이 끝난 뒤 '재생' 미디어 키를 보내 라디오를 다시 켜 보기
-    private fun audioDuck(): Int = getSharedPreferences("audio", MODE_PRIVATE).getInt("duck", 1)
+    private fun audioDuck(): Int = getSharedPreferences("audio", MODE_PRIVATE).getInt("duck", 3)
     private fun audioResume(): Boolean = getSharedPreferences("audio", MODE_PRIVATE).getBoolean("resume", false)
 
     private fun requestFocus() {
@@ -1192,12 +1303,23 @@ class MainActivity : Activity() {
                             .setUsage(AudioAttributes.USAGE_ASSISTANT)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
-                        focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                        focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                             .setAudioAttributes(attrs)
                             .setOnAudioFocusChangeListener { }
                             .build()
                     }
                     focusHeld = am.requestAudioFocus(focusReq!!) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                }
+                3 -> if (!ducked) {
+                    val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    val target = maxOf(1, max * 30 / 100)
+                    if (cur > target) {
+                        getSharedPreferences("upd", MODE_PRIVATE).edit()
+                            .putInt("savedVol", cur).putBoolean("ducking", true).apply()
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                        ducked = true
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -1396,6 +1518,8 @@ class MainActivity : Activity() {
     /** 전화 통화 중(일반 통화·블루투스 통화·벨 울림)인지 */
     private fun inCall(): Boolean {
         return try {
+            // SYU 블루투스 허브 통화(4=벨, 5=통화)는 AudioManager/TelephonyManager에 안 잡힐 수 있다.
+            if (btHubOk && (btState == 4 || btState == 5)) return true
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val m = am.mode
             if (m == AudioManager.MODE_IN_CALL || m == AudioManager.MODE_IN_COMMUNICATION || m == AudioManager.MODE_RINGTONE) true
@@ -1655,6 +1779,7 @@ class MainActivity : Activity() {
                 probe("$nm · VPN 제외 경로", u, n)
             }
         }
+        sb.append("팁: 차량 설정 > 네트워크 > VPN > Tailscale에서 '항상 켜기'를 켜 두면 시동 때 VPN이 꺼지는 문제를 줄일 수 있습니다.\n")
         return sb.toString()
     }
 
@@ -1666,8 +1791,8 @@ class MainActivity : Activity() {
     private val btLast = java.util.Collections.synchronizedMap(LinkedHashMap<Int, String>())
     private var btPbap = -1
     private var btNumber = ""
-    private var btState = -1
-    private var btHubOk = false
+    @Volatile private var btState = -1
+    @Volatile private var btHubOk = false
     private var btRingSeq = 0
 
     private val btBinder = object : android.os.Binder() {
@@ -1827,17 +1952,64 @@ class MainActivity : Activity() {
         cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true }
     } catch (e: Exception) { false }
 
+    private fun requestTailscaleConnect() {
+        try {
+            // Tailscale은 브로드캐스트보다 no-UI AutomationActivity가 꺼진 앱을 더 확실히 깨운다.
+            startActivity(
+                Intent("com.tailscale.ipn.CONNECT_VPN")
+                    .setClassName("com.tailscale.ipn", "com.tailscale.ipn.AutomationActivity")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (e: Exception) {
+            try {
+                sendBroadcast(Intent("com.tailscale.ipn.CONNECT_VPN").setClassName("com.tailscale.ipn", "com.tailscale.ipn.IPNReceiver"))
+            } catch (e2: Exception) {
+            }
+        }
+    }
+
+    private fun vpnNoticeOnce() {
+        if (vpnNoticeShown || destroyed) return
+        vpnNoticeShown = true
+        main.post {
+            if (!destroyed) {
+                try {
+                    Toast.makeText(applicationContext, "차에서 Tailscale 앱을 열어 VPN을 켜 주세요", Toast.LENGTH_LONG).show()
+                } catch (e: Exception) {
+                }
+            }
+        }
+    }
+
     private fun ensureVpn(waitMs: Int) {
         try {
-            if (!useHermes() || vpnUp()) return
+            if (!useHermes()) return
+            if (vpnUp()) {
+                vpnNoticeShown = false
+                return
+            }
             val now = System.currentTimeMillis()
             if (now - tsAt > 20000) {
                 tsAt = now
-                sendBroadcast(Intent("com.tailscale.ipn.CONNECT_VPN").setClassName("com.tailscale.ipn", "com.tailscale.ipn.IPNReceiver"))
+                requestTailscaleConnect()
             }
             var w = 0
             while (w < waitMs && !vpnUp()) { Thread.sleep(500); w += 500 }
-            if (waitMs > 0) Thread.sleep(800)
+            if (waitMs > 0) {
+                if (vpnUp()) {
+                    vpnNoticeShown = false
+                } else {
+                    vpnNoticeOnce()
+                }
+            } else {
+                main.postDelayed({
+                    if (!vpnUp()) {
+                        vpnNoticeOnce()
+                    } else {
+                        vpnNoticeShown = false
+                    }
+                }, 3500)
+            }
         } catch (e: Exception) {
         }
     }
@@ -2026,7 +2198,7 @@ class MainActivity : Activity() {
     inner class Bridge {
         @JavascriptInterface
         fun listen() {
-            main.post { startListening(true) }
+            main.post { if (inFront) startListening(true) }
         }
 
         /** 이어 듣기를 그만두고 인식기를 조용히 멈춘다 (오류·결과 신호 없음) */
@@ -2044,7 +2216,7 @@ class MainActivity : Activity() {
         /** 말이 이어질 것 같을 때 신호음 없이 바로 다시 듣는다 */
         @JavascriptInterface
         fun listenMore() {
-            main.post { startListening(false) }
+            main.post { if (inFront) startListening(false) }
         }
 
         @JavascriptInterface
@@ -2061,6 +2233,7 @@ class MainActivity : Activity() {
                 } catch (e: Exception) {
                 }
                 abandonFocus()
+                abandonSpeakFocus()
             }
         }
 
@@ -2083,7 +2256,10 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun stopSpeaking() {
-            main.post { try { tts?.stop() } catch (e: Exception) { } }
+            main.post {
+                try { tts?.stop() } catch (e: Exception) { }
+                abandonSpeakFocus()
+            }
         }
 
         @JavascriptInterface
