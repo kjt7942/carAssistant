@@ -1263,44 +1263,50 @@ class MainActivity : Activity() {
         try { k100Track?.let { it.pause(); it.flush() } } catch (e: Exception) { }
     }
 
-    /** WAV(RIFF)의 fmt·data 청크를 찾아 [sampleRate, channels, bitsPerSample]을 돌려준다. 헤더가 아니면 null.
-        중간에 LIST 같은 다른 청크가 끼어 있어도 건너뛰고 data 청크 앞에서 멈춘다. */
+    /** WAV(RIFF)의 fmt·data 청크를 찾아 [sampleRate, channels, bitsPerSample, fmt]을 돌려준다.
+        스트리밍 WAV는 data 청크 길이를 -1(0xFFFFFFFF)로 보내므로 data 청크에서는 음수 크기를 허용한다. */
     private fun parseWav(inp: InputStream): IntArray? {
         try {
             val riff = ByteArray(12)
             var n = 0
-            while (n < 12) { val r = inp.read(riff, n, 12 - n); if (r < 0) return null; n += r }
-            if (String(riff, 0, 4, Charsets.US_ASCII) != "RIFF" || String(riff, 8, 4, Charsets.US_ASCII) != "WAVE") return null
-            var sr = 0; var ch = 0; var bits = 0
+            while (n < 12) { val r = inp.read(riff, n, 12 - n); if (r < 0) { k100Last = "WAV 헤더 부족 (${n}B)"; return null }; n += r }
+            if (String(riff, 0, 4, Charsets.US_ASCII) != "RIFF" || String(riff, 8, 4, Charsets.US_ASCII) != "WAVE") {
+                val hex = riff.take(8).joinToString("") { "%02x".format(it) }
+                k100Last = "RIFF/WAVE 아님 (head=$hex)"
+                return null
+            }
+            var sr = 0; var ch = 0; var bits = 0; var afmt = 0
             val h = ByteArray(8)
             while (true) {
                 n = 0
-                while (n < 8) { val r = inp.read(h, n, 8 - n); if (r < 0) return null; n += r }
+                while (n < 8) { val r = inp.read(h, n, 8 - n); if (r < 0) { k100Last = "WAV 청크 EOF (fmt=$afmt sr=$sr)"; return null }; n += r }
                 val id = String(h, 0, 4, Charsets.US_ASCII)
                 val size = java.nio.ByteBuffer.wrap(h, 4, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
-                if (size < 0) return null
+                if (id == "data") {
+                    if (sr == 0 || ch == 0 || bits == 0) { k100Last = "WAV data가 fmt보다 먼저 옴"; return null }
+                    return intArrayOf(sr, ch, bits, afmt)
+                }
+                if (size < 0) { k100Last = "WAV 청크 크기 오류 ($id=$size)"; return null }
                 if (id == "fmt ") {
                     val take = minOf(size, 40)
                     val body = ByteArray(take)
                     n = 0
-                    while (n < take) { val r = inp.read(body, n, take - n); if (r < 0) return null; n += r }
-                    if (size > take && !skipBytes(inp, size - take)) return null
-                    if (take < 16) return null
+                    while (n < take) { val r = inp.read(body, n, take - n); if (r < 0) { k100Last = "WAV fmt 읽기 실패"; return null }; n += r }
+                    if (size > take && !skipBytes(inp, size - take)) { k100Last = "WAV fmt 스킵 실패"; return null }
+                    if (take < 16) { k100Last = "WAV fmt 너무 짧음 ($take)"; return null }
                     val bb = java.nio.ByteBuffer.wrap(body).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                     val fmt = bb.getShort(0).toInt() and 0xFFFF
                     ch = bb.getShort(2).toInt() and 0xFFFF
                     sr = bb.getInt(4)
                     bits = bb.getShort(14).toInt() and 0xFFFF
-                    // PCM(1) 또는 WAVE_FORMAT_EXTENSIBLE(0xFFFE) 안의 PCM(1)만 받는다
-                    if (fmt != 1 && !(fmt == 0xFFFE && take >= 26 && (bb.getShort(24).toInt() and 0xFFFF) == 1)) return null
-                } else if (id == "data") {
-                    if (sr == 0 || ch == 0 || bits == 0) return null
-                    return intArrayOf(sr, ch, bits)
+                    afmt = if (fmt == 0xFFFE && take >= 26) (bb.getShort(24).toInt() and 0xFFFF) else fmt
+                    if (afmt != 1 && afmt != 3) { k100Last = "미지원 WAV 포맷 (fmt=$fmt afmt=$afmt bits=$bits)"; return null }
                 } else {
-                    if (!skipBytes(inp, size + (size and 1))) return null
+                    if (!skipBytes(inp, size + (size and 1))) { k100Last = "WAV $id 스킵 실패 ($size)"; return null }
                 }
             }
         } catch (e: Throwable) {
+            k100Last = "WAV 파싱 예외: ${e.javaClass.simpleName}: ${e.message ?: ""}"
             return null
         }
     }
@@ -1332,27 +1338,36 @@ class MainActivity : Activity() {
                 return false
             }
             val inp = c.inputStream
-            val wav = parseWav(inp) ?: run {
-                k100Last = "WAV 형식 오류 (Content-Type: ${c.contentType ?: "없음"})"
-                return false
+            val wav = parseWav(inp) ?: return false
+            val sr = wav[0]; val ch = wav[1]; val bits = wav[2]; val afmt = wav[3]
+            val enc = when {
+                afmt == 1 && bits == 16 -> android.media.AudioFormat.ENCODING_PCM_16BIT
+                afmt == 3 && bits == 32 -> android.media.AudioFormat.ENCODING_PCM_FLOAT
+                else -> {
+                    k100Last = "오디오 규격 미지원 (fmt=$afmt ${sr}Hz ${ch}ch ${bits}bit)"
+                    return false
+                }
             }
-            val sr = wav[0]; val ch = wav[1]; val bits = wav[2]
-            if (bits != 16 || ch !in 1..2 || sr !in 8000..48000) {
+            if (ch !in 1..2 || sr !in 8000..48000) {
                 k100Last = "오디오 규격 미지원 (${sr}Hz ${ch}ch ${bits}bit)"
                 return false
             }
             val mask = if (ch == 2) android.media.AudioFormat.CHANNEL_OUT_STEREO else android.media.AudioFormat.CHANNEL_OUT_MONO
-            val min = android.media.AudioTrack.getMinBufferSize(sr, mask, android.media.AudioFormat.ENCODING_PCM_16BIT)
-            if (min <= 0) return false
+            val min = android.media.AudioTrack.getMinBufferSize(sr, mask, enc)
+            if (min <= 0) {
+                k100Last = "AudioTrack 버퍼 오류 (min=$min)"
+                return false
+            }
+            val bps = bits / 8
             // 출력 경로는 기기 TTS와 같은 미디어(USAGE_MEDIA)다. USAGE_ASSISTANT로 보내면 차량 헤드유닛의
             // '음성 안내' 볼륨이 0이거나 다른 스피커로 빠져 소리가 안 들릴 수 있다.
             track = android.media.AudioTrack.Builder()
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                .setAudioFormat(android.media.AudioFormat.Builder().setSampleRate(sr).setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).setChannelMask(mask).build())
-                .setBufferSizeInBytes(maxOf(min, sr * ch * 2 / 2)).setTransferMode(android.media.AudioTrack.MODE_STREAM).build()
+                .setAudioFormat(android.media.AudioFormat.Builder().setSampleRate(sr).setEncoding(enc).setChannelMask(mask).build())
+                .setBufferSizeInBytes(maxOf(min, sr * ch * bps / 2)).setTransferMode(android.media.AudioTrack.MODE_STREAM).build()
             track.setVolume(1.0f)
-            // 한 샘플 프레임 크기(ch * 2바이트)의 배수로 읽어야 채널이 어긋나지 않는다
-            val frame = ch * 2
+            // 한 샘플 프레임 크기(ch * bps 바이트)의 배수로 읽어야 채널이 어긋나지 않는다
+            val frame = ch * bps
             val buf = ByteArray(8192 - (8192 % frame))
             var started = false
             while (true) {
@@ -1368,7 +1383,7 @@ class MainActivity : Activity() {
                 }
             }
             if (!started) { k100Last = "오디오 데이터 없음 (빈 응답)"; return false }
-            k100Last = "성공 (${sr}Hz ${ch}ch)"
+            k100Last = "성공 (${sr}Hz ${ch}ch ${bits}bit)"
             // 남은 소리가 다 나올 때까지 기다린다
             var last = -1; var same = 0
             while (gen == k100Gen && same < 6) {
