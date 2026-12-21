@@ -493,6 +493,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         inFront = false
+        stopLive()
         setKeyProbe(false)
         // 화면을 벗어나면 마이크를 닫는다. 돌아와서 다시 누르면 startListening(true)가 새 세션으로 시작한다.
         sttGen++
@@ -512,6 +513,7 @@ class MainActivity : Activity() {
         getSharedPreferences("ui", MODE_PRIVATE).getBoolean("tsOff", resources.configuration.smallestScreenWidthDp < 600)
 
     override fun onDestroy() {
+        stopLive()
         if (isFinishing && !isChangingConfigurations) {
             try { stopService(Intent(this, KeepAliveService::class.java)) } catch (e: Exception) {}
         }
@@ -635,6 +637,7 @@ class MainActivity : Activity() {
         val myId = uiLoadId
         val fromDownload = uiSource == "내려받음"
         val buildNo = curUi
+        stopLive(notify = false)
         web.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "utf-8", null)
         if (fromDownload) {
             // 내려받은 화면이 15초 안에 정상 시작 신호를 못 주면 버리고 내장 화면으로 되돌린다.
@@ -1411,6 +1414,7 @@ class MainActivity : Activity() {
     }
 
     private fun speak(text: String) {
+        if (liveSession != null) return
         val u = k100Url()
         if (u.isEmpty()) {
             k100Last = k100SkipReason()
@@ -1669,6 +1673,7 @@ class MainActivity : Activity() {
     }
 
     private fun startListening(fromUser: Boolean = false) {
+        if (liveSession != null) return
         if (fromUser) {
             sttRetry = 0
             sttCancelled = false
@@ -1855,6 +1860,135 @@ class MainActivity : Activity() {
     }
 
     private fun vpnOff(): Boolean = hIsTail() && !vpnUp()
+
+    private var liveSession: LiveSession? = null
+    private var liveFocus: AudioFocusRequest? = null
+    private var liveTimeout: Runnable? = null
+
+    private fun liveError(id: Int, reason: String) {
+        Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
+        js("onNativeLive", JSONObject().put("session", id).put("type", "error").put("msg", reason))
+    }
+
+    private fun liveHost(): String? {
+        if (!hIsTail()) return null
+        val host = Uri.parse(hUrl()).host ?: return null
+        return host.takeIf {
+            it.matches(Regex("([a-zA-Z0-9-]+\\.)+ts\\.net")) ||
+                (android.net.InetAddresses.isNumericAddress(it) && ':' !in it)
+        }
+    }
+
+    private fun startLive(id: Int, system: String) {
+        val key = hKey()
+        val host = liveHost()
+        val reason = when {
+            !inFront -> "앱 화면에서 라이브 모드를 시작해 주세요."
+            aiProv() != "hermes" -> "라이브 모드는 AI 제공자로 헤르메스를 선택해야 사용할 수 있습니다."
+            key.isBlank() -> "헤르메스 API 키를 입력해 주세요."
+            host == null -> "라이브 모드에는 헤르메스의 Tailscale 주소가 필요합니다."
+            !granted(Manifest.permission.RECORD_AUDIO) -> "마이크 권한을 허용한 뒤 라이브를 다시 눌러 주세요."
+            else -> null
+        }
+        if (reason != null) {
+            liveError(id, reason)
+            if (inFront && !granted(Manifest.permission.RECORD_AUDIO)) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), reqCode)
+            }
+            return
+        }
+        stopLive()
+        sttGen++
+        sttCancelled = true
+        sttRetry = 0
+        runCatching { recognizer?.cancel() }
+        stopK100()
+        runCatching { tts?.stop() }
+        abandonFocus()
+        abandonSpeakFocus()
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(LiveSession.attributes)
+            .setOnAudioFocusChangeListener({ change ->
+                // 길안내 음성처럼 잠깐 뺏기는 건(일시 손실) 무시하고, 다른 앱이 완전히 가져갈 때만 끝낸다
+                if (change == AudioManager.AUDIOFOCUS_LOSS && liveSession?.id == id) {
+                    stopLive()
+                    liveError(id, "다른 앱에서 오디오를 사용해 라이브 대화를 종료했습니다.")
+                }
+            }, main)
+            .build()
+        if (runCatching { audio.requestAudioFocus(focus) }.getOrNull() != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            liveError(id, "라이브 대화에 필요한 오디오 포커스를 얻지 못했습니다.")
+            return
+        }
+        liveFocus = focus
+        val session = LiveSession(id) { source, message ->
+            main.post {
+                if (liveSession !== source) return@post
+                when (message.optString("type")) {
+                    "ready" -> clearLiveTimeout()
+                    "end" -> {
+                        stopLive(sendStop = false)
+                        return@post
+                    }
+                    "error" -> {
+                        stopLive(sendStop = false, notify = false)
+                        liveError(id, message.optString("msg").replace(key, "••••")
+                            .ifBlank { "라이브 서버에서 오류가 발생했습니다." })
+                        return@post
+                    }
+                }
+                js("onNativeLive", message.put("session", id))
+            }
+        }
+        liveSession = session
+        val timeout = Runnable {
+            if (liveSession === session) {
+                stopLive(notify = false)
+                liveError(id, "라이브 서버의 준비 응답이 오지 않았습니다.")
+            }
+        }
+        liveTimeout = timeout
+        main.postDelayed(timeout, 15000)
+        Thread {
+            ensureVpn(2500)
+            val vpnUnavailable = vpnOff()
+            main.post {
+                if (liveSession !== session) return@post
+                val failed = when {
+                    !useHermes() || host != liveHost() || key != hKey() ->
+                        "헤르메스 연결 설정이 바뀌었습니다. 라이브를 다시 시작해 주세요."
+                    vpnUnavailable -> "Tailscale VPN이 꺼져 있습니다. 연결한 뒤 다시 시도해 주세요."
+                    else -> try {
+                        session.connect("ws://$host:8803/live", key, system)
+                        null
+                    } catch (_: Exception) {
+                        "라이브 서버에 연결하지 못했습니다."
+                    }
+                }
+                if (failed != null) {
+                    stopLive(notify = false)
+                    liveError(id, failed)
+                }
+            }
+        }.start()
+    }
+
+    private fun clearLiveTimeout() {
+        liveTimeout?.let { main.removeCallbacks(it) }
+        liveTimeout = null
+    }
+
+    private fun stopLive(sendStop: Boolean = true, notify: Boolean = true) {
+        val session = liveSession ?: return
+        liveSession = null
+        clearLiveTimeout()
+        session.close(sendStop)
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        liveFocus?.let { runCatching { audio.abandonAudioFocusRequest(it) } }
+        liveFocus = null
+        if (notify) js("onNativeLive", JSONObject().put("session", session.id).put("type", "end"))
+    }
     private var hSid = ""
     private var hSidAt = 0L
 
@@ -2429,6 +2563,21 @@ class MainActivity : Activity() {
     }
 
     inner class Bridge {
+        @JavascriptInterface
+        fun liveStart(id: Int, system: String) {
+            main.post { if (!destroyed) startLive(id, system) }
+        }
+
+        @JavascriptInterface
+        fun liveStop(id: Int) {
+            main.post { if (liveSession?.id == id) stopLive() }
+        }
+
+        @JavascriptInterface
+        fun liveToolResult(session: Int, id: String, result: String) {
+            main.post { liveSession?.takeIf { it.id == session }?.toolResult(id, result) }
+        }
+
         @JavascriptInterface
         fun listen() {
             main.post { if (inFront) startListening(true) }

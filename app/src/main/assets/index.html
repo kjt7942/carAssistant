@@ -179,6 +179,13 @@ html[data-dim="3"] .clock,html[data-dim="3"] .ring{opacity:.82}
 .bar{flex:none;display:flex;gap:calc(var(--s)*16);padding:0 calc(var(--s)*50) calc(var(--s)*34)}
 .vbtn,.obtn{font:inherit;height:max(var(--tap),calc(var(--s)*80));min-height:0;padding:0;border-radius:calc(var(--s)*14);border:1px solid;display:flex;align-items:center;justify-content:center;gap:calc(var(--s)*16);font-size:max(15px,calc(var(--s)*24));font-weight:500;background:var(--panel);border-color:#1f2a33;color:#6c8f99}
 .vbtn{flex:1;min-width:0}
+#bLive{flex:0 0 24%;color:var(--accent);border-color:var(--accent);font-weight:700}
+#livePanel{z-index:6}
+#livePanel #bLive{flex:none;padding:0 20px}
+#liveLog{display:flex;flex-direction:column;gap:8px;min-height:20vh;max-height:55vh;overflow:auto}
+.live-msg{align-self:flex-start;max-width:90%;padding:8px 12px;border-radius:12px;background:var(--panel);color:var(--fg);font-size:clamp(16px,3.6vh,24px);line-height:1.4;overflow-wrap:anywhere;white-space:pre-wrap}
+.live-msg[data-user]{align-self:flex-end;background:var(--line)}
+.live-msg b{display:block;font-size:.75em;color:var(--accent)}
 .obtn{flex:none;width:max(var(--tap),calc(var(--s)*110));min-width:0}
 .vbtn:active,.obtn:active{background:var(--line)}
 .vbtn svg{width:max(24px,calc(var(--s)*40));height:max(24px,calc(var(--s)*40));flex:none}
@@ -485,6 +492,7 @@ html[data-dim="3"] .gd{opacity:.8}
     </div>
   </section>
   <div class="bar">
+    <button id="bLive" class="vbtn" type="button" hidden>라이브</button>
     <button id="bVoice" class="vbtn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5M8.5 21.5h7"/></svg><span>음성 명령</span></button>
     <button id="bOpt" class="obtn" type="button" aria-label="옵션"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
   </div>
@@ -500,6 +508,14 @@ html[data-dim="3"] .gd{opacity:.8}
 </div>
 
 <div class="upd" id="upd" hidden><span id="updTxt"></span><button id="updBtn" type="button" hidden>지금 설치</button></div>
+
+<div class="ov" id="livePanel" role="dialog" aria-labelledby="liveState" hidden>
+  <div class="ov-in">
+    <div class="ov-state" id="liveState" role="status"></div>
+    <div id="liveLog" role="log" aria-label="라이브 대화 기록"></div>
+    <div class="btns" id="liveControls"></div>
+  </div>
+</div>
 
 <div class="ov" id="ak" hidden>
   <div class="ov-in">
@@ -971,7 +987,7 @@ html[data-dim="3"] .gd{opacity:.8}
   window.onNativeNet=function(){if(wxFail){wxNext=0;maybeFetch(false)}};
   /* 새 화면 적용·설치 창 띄우기를 미뤄야 하는 상태인지(음성 명령 중이거나 설정 화면을 보는 중) */
   window.uiBusy=function(){
-    var ids=['ov','op','dg','kk','md','ak','ap','ph','pf'];
+    var ids=['ov','op','dg','kk','md','ak','ap','ph','pf','livePanel'];
     for(var i=0;i<ids.length;i++){var el=$(ids[i]);if(el&&!el.hidden)return true}
     return false;
   };
@@ -1001,7 +1017,7 @@ html[data-dim="3"] .gd{opacity:.8}
       retSkip=false;
     }
   }
-  function say(text){if(A){try{A.speak(text)}catch(e){}}}
+  function say(text){if(A&&!liveId){try{A.speak(text)}catch(e){}}}
   /* 안내 음성이 끝난 뒤 3초 동안만 화면을 보여 주고 닫는다. 내용이 길면 다 읽은 뒤부터 3초를 센다.
      (음성 끝을 알려 주는 최신 앱이면 끝나는 순간부터, 아니면 글자 수로 읽는 시간을 짐작한다) */
   var ttsWait=null,HOLD=3000;
@@ -1224,6 +1240,12 @@ html[data-dim="3"] .gd{opacity:.8}
   function command(raw,fromAi){
     var bc=browserCmd(raw);if(bc!==null)return bc;
     var t=raw.replace(/\s+/g,'');
+    if(!fromAi&&isLiveCommand(raw)){
+      if(liveId)return '이미 라이브 대화 중입니다.';
+      if(!A||!A.liveStart)return '라이브 모드를 쓰려면 앱을 최신 버전으로 업데이트해 주세요.';
+      startLive();
+      return '\u0000LIVE';
+    }
     if(t.length>16&&!fromAi&&!(t.length<=30&&/(전화|통화|문자|연락처|화면)/.test(t))&&!window.__pendDial)return null; /* 긴 문장은 정해진 명령이 아니라 AI에게 */
     /* 음악 앱 제어 (뮤직 플레이어가 열어 둔 서비스 명령) */
     if(A&&A.svcTest&&/^(다음곡|이전곡|전곡|음악일시정지|일시정지|음악멈춰|음악재생|재생정지)/.test(t)){
@@ -1421,6 +1443,74 @@ html[data-dim="3"] .gd{opacity:.8}
     var r=dataCommand(cmd);if(r===null)r=command(cmd,true);
     return r===null?null:{text:r};
   }
+  function aiCommandContext(){
+    return '명령 목록:\n'+AI_CMDS.join('\n')+aiLists()+'\n참고 정보: '+aiContext();
+  }
+  var liveId=0,liveSeq=0,liveBubbles={};
+  function isLiveCommand(raw){return /^라이브\s*(모드|시작)[.!?\s]*$/.test(raw.trim())}
+  function startLive(){
+    if(liveId)return;
+    var system=aiCommandContext();
+    ovClosed=true;retPending=false;ovHide();
+    clearTimeout(graceTm);carry='';carryN=0;aiPending=0;memoMode=false;
+    pendClear();
+    liveId=++liveSeq;liveBubbles={};$('liveLog').textContent='';
+    $('liveState').textContent='라이브 연결 중…';
+    $('livePanel').hidden=false;
+    $('liveControls').appendChild($('bLive')).textContent='라이브 종료';
+    A.liveStart(liveId,system);
+  }
+  function closeLive(){
+    liveId=0;liveBubbles={};$('livePanel').hidden=true;
+    var voice=$('bVoice');
+    voice.parentNode.insertBefore($('bLive'),voice).textContent='라이브';
+  }
+  function toggleLive(){
+    if(!liveId){startLive();return}
+    A.liveStop(liveId);
+    closeLive();
+  }
+  function liveTranscript(type,text){
+    if(!text)return;
+    var log=$('liveLog'),bubble=liveBubbles[type];
+    if(!bubble){
+      var row=document.createElement('div'),name=document.createElement('b');
+      row.className='live-msg';
+      if(type==='in_text')row.setAttribute('data-user','');
+      name.textContent=type==='in_text'?'사용자':'비서';
+      bubble=document.createElement('span');row.appendChild(name);row.appendChild(bubble);
+      log.appendChild(row);liveBubbles[type]=bubble;
+      if(log.children.length>80)log.removeChild(log.firstElementChild);
+    }
+    bubble.textContent+=text;
+    log.scrollTop=log.scrollHeight;
+  }
+  function liveTool(e){
+    function reply(result){
+      if(e.session===liveId)A.liveToolResult(e.session,e.id,result);
+    }
+    try{
+      var run=aiRun(String(e.cmd||'').trim());
+      if(run&&run.routine){
+        runRoutine(run.routine,reply,function(){return e.session===liveId});
+      }else reply(run&&run.text?run.text:'이 앱에서 실행할 수 없는 명령입니다.');
+    }catch(err){reply('명령을 실행하는 중 오류가 발생했습니다.')}
+  }
+  window.onNativeLive=function(e){
+    if(e.session!==liveId)return;
+    switch(e.type){
+      case 'ready':$('liveState').textContent='라이브 대화 중';break;
+      case 'in_text':case 'out_text':liveTranscript(e.type,e.text);break;
+      case 'turn_complete':liveBubbles={};break;
+      case 'interrupted':delete liveBubbles.out_text;break;
+      case 'tool':liveTool(e);break;
+      case 'end':case 'error':closeLive();break;
+    }
+  };
+  if(A&&typeof A.liveStart==='function'){
+    $('bLive').hidden=false;
+    $('bLive').addEventListener('click',toggleLive);
+  }
   function aiAsk(text){
     if(!A||typeof A.ask!=='function'||!A.hasApiKey){return '이 기능은 앱을 최신 버전으로 업데이트한 뒤에 쓸 수 있습니다.'}
     if(!A.hasApiKey())return aiProv()==='hermes'?'헤르메스 주소나 키가 없습니다. 옵션, 시스템, AI에서 입력해 주세요.':'AI 키가 없습니다. 옵션, 시스템, AI에서 키를 입력해 주세요.';
@@ -1430,7 +1520,7 @@ html[data-dim="3"] .gd{opacity:.8}
       '- say는 한두 문장. 마크다운·이모지·특수기호 금지. cmd가 있으면 say는 비워도 된다. 모르는 것은 지어내지 않는다.\n'+
       '- 운전자가 대화를 원하면 친구처럼 자연스럽게 이어서 대답하고, 앞서 나눈 말을 기억한다.\n'+
       '- 에어컨·창문·시트·전화 걸기처럼 아래 목록에 없는 기기 조작은 cmd를 비우고 아직 할 수 없다고 말한다.\n'+
-      '명령 목록:\n'+AI_CMDS.join('\n')+aiLists()+'\n참고 정보: '+aiContext();
+      aiCommandContext();
     if(Date.now()-aiHistAt>600000)aiHist=[];aiHistAt=Date.now();
     var msgs=[{role:'system',content:sys}].concat(aiHist.slice(-10),[{role:'user',content:text}]);
     aiPending=++aiSeq;
@@ -1493,7 +1583,7 @@ html[data-dim="3"] .gd{opacity:.8}
   function graceDone(){graceAt=Date.now();clearTimeout(graceTm);var t=carry;carry='';carryN=0;try{A.cancelListen()}catch(x){}if(t&&!ovClosed)window.onNativeSpeech({type:'result',text:t,_g:1})}
   var INCOMPLETE=/(에게|한테|께|에서|에|을|를|은|는|와|과|랑|하고|으로|의|부터|까지|그리고|그런데|그래서|그러면|저기|해서|인데)$|^(전화|통화|문자)(\s*(해|해줘|걸어|걸어줘))?$/;
   window.onNativeSpeech=function(e){
-    if(ovClosed)return;
+    if(ovClosed||liveId)return;
     /* AI 응답을 기다리는 중(aiPending)에 뒤늦게 도착한 음성 인식 이벤트(오류·준비·중간 결과·남은 결과)는 버린다.
        이어 듣기를 멈춘 뒤 취소된 인식기의 onError나 늦은 재시도가 "음성 인식 실패"로 AI 대기 화면을 덮어쓰던 문제.
        마이크를 새로 누르면(bVoice) aiPending=0이 되므로 새 질문에는 영향이 없다. */
@@ -1525,6 +1615,11 @@ html[data-dim="3"] .gd{opacity:.8}
     else if(e.type==='result'){
       if((convo||ohOn)&&!e.text){ovShow('대화를 마칩니다','','');ovTimer=setTimeout(ovHide,1200);return}
       if(!e.text){ovShow('알아듣지 못했습니다','','다시 눌러서 말씀해 주세요.');ovTimer=setTimeout(ovHide,3000);return}
+      if(isLiveCommand(e.text)){
+        var liveReply=command(e.text);
+        if(liveReply!=='\u0000LIVE'){ovShow('라이브 모드',e.text,liveReply);sayThenHide(liveReply)}
+        return;
+      }
       if((convo||ohOn)&&/^(그만|됐어|됐다|끝|고마워|고맙|수고|대화\s*끝|종료|이제\s*됐)/.test(e.text.trim())){convo=false;ohOn=false;ovShow('대화 종료',e.text,'네, 대화를 마칠게요.');sayThenHide('네, 대화를 마칠게요.');return}
       var om=OH.exec(e.text.trim()),r=null,gs=/^(음성\s*)?(대기|기다림|기다리는)\s*(시간)?\s*(을|를)?\s*(끄기|꺼\s*줘|꺼|짧게|보통|더\s*길게|길게)/.exec(e.text.replace(/\s+/g,' ').trim());
       if(gs){var gk=gs[5].replace(/\s/g,''),gv=/^끄|^꺼/.test(gk)?0:gk==='짧게'?1500:gk==='보통'?2200:gk==='더길게'?5000:3500;store.set('grace',String(gv));
@@ -1550,6 +1645,7 @@ html[data-dim="3"] .gd{opacity:.8}
     }
   };
   $('bVoice').addEventListener('click',function(){
+    if(liveId)return;
     if(!A){ovShow('앱에서만 쓸 수 있습니다','','');return}
     ovClosed=false;clearTimeout(graceTm);carry='';carryN=0;aiPending=0;ohReq=false;memoMode=false;retPending=!!retApp();retSkip=false;ovShow('마이크 준비 중…','','');A.listen();
   });
@@ -1714,6 +1810,7 @@ html[data-dim="3"] .gd{opacity:.8}
   var voiceT=0;
   /* 전화 종료 버튼 = 뒤로 가기. 열린 화면을 하나 닫고, 아무것도 없으면 비서 앱을 닫아 이전 앱으로 돌아간다 */
   window.onEndKey=function(){
+    if(liveId){toggleLive();return}
     var ids=['ov','pf','dg','kk','md','ak','ap','cl','ph','op'];
     for(var i=0;i<ids.length;i++){
       var el=$(ids[i]);
@@ -2042,20 +2139,32 @@ html[data-dim="3"] .gd{opacity:.8}
     });
     return best&&best.r;
   }
-  function runRoutine(r){
-    var steps=(r.steps||[]).slice(),i=0;
-    ovClosed=false;clearTimeout(ovTimer);
+  function runRoutine(r,done,isActive){
+    var steps=(r.steps||[]).slice(),i=0,results=[];
+    if(!done){ovClosed=false;clearTimeout(ovTimer)}
     function next(){
-      if(ovClosed)return;
-      if(i>=steps.length){ovTimer=setTimeout(ovHide,HOLD);return}
+      if(done?!isActive():ovClosed)return;
+      if(i>=steps.length){
+        if(done)done(results.length?r.name+' 루틴: '+results.join(' '):'등록된 동작이 없습니다.');
+        else ovTimer=setTimeout(ovHide,HOLD);
+        return;
+      }
       var st=String(steps[i++]).trim(),m,wait;
       if(!st){next();return}
       if((m=/^(?:기다리기|대기)\s*[:：]?\s*(\d+)/.exec(st))){
-        wait=Math.min(60,+m[1])*1000;ovShow('루틴 · '+r.name,'',m[1]+'초 기다리는 중');
+        wait=Math.min(60,+m[1])*1000;if(!done)ovShow('루틴 · '+r.name,'',m[1]+'초 기다리는 중');
       }else{
         var tx,quiet=false;
         if((m=/^(?:말하기|말)\s*[:：]\s*(.+)$/.exec(st)))tx=m[1];
-        else{silentOk=false;tx=dataCommand(st);if(tx===null)tx=command(st);if(tx===null)tx='"'+st+'" 동작은 알 수 없어 건너뜁니다.';quiet=silentOk;silentOk=false}
+        else{
+          silentOk=false;
+          try{tx=dataCommand(st);if(tx===null)tx=command(st)}
+          catch(e){if(!done)throw e;tx='"'+st+'" 동작을 실행하지 못했습니다.'}
+          if(tx===null)tx='"'+st+'" 동작은 알 수 없어 건너뜁니다.';
+          quiet=silentOk;silentOk=false;
+        }
+        if(tx==='\u0000LIVE')return;
+        if(done){results.push(tx);setTimeout(next,quiet?2500:0);return}
         ovShow('루틴 · '+r.name+' ('+i+'/'+steps.length+')',st,tx);
         /* 라디오·앱 실행처럼 소리가 나는 동작은 안내 음성 없이 화면으로만 (라디오 소리와 겹치지 않게) */
         if(quiet){wait=2500}
@@ -2067,9 +2176,9 @@ html[data-dim="3"] .gd{opacity:.8}
         }else wait=Math.max(1800,tx.length*230+900);
         }
       }
-      ovTimer=setTimeout(next,wait);
+      if(done)setTimeout(next,wait);else ovTimer=setTimeout(next,wait);
     }
-    if(!steps.length){ovShow('루틴 · '+r.name,'','등록된 동작이 없습니다.');ovTimer=setTimeout(ovHide,4000);return}
+    if(!steps.length&&!done){ovShow('루틴 · '+r.name,'','등록된 동작이 없습니다.');ovTimer=setTimeout(ovHide,4000);return}
     next();
   }
   /* 음성 명령 중 폰 연동 기능에 해당하는 말. 해당 없으면 null */

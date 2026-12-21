@@ -3,6 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+dependencies {
+    implementation("com.squareup.okhttp3:okhttp:4.12.1")
+}
+
 // 앱(네이티브) 버전: 자바/코틀린, 매니페스트, gradle을 바꿀 때만 native-version.txt를 1 올립니다.
 // 화면(index.html)만 바꾸면 올리지 않아도 자동 업데이트됩니다.
 val nativeVersion = file("../native-version.txt").readText().trim().toInt()
