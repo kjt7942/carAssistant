@@ -47,6 +47,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -1251,35 +1252,92 @@ class MainActivity : Activity() {
         try { k100Track?.let { it.pause(); it.flush() } } catch (e: Exception) { }
     }
 
+    /** WAV(RIFF)의 fmt·data 청크를 찾아 [sampleRate, channels, bitsPerSample]을 돌려준다. 헤더가 아니면 null.
+        중간에 LIST 같은 다른 청크가 끼어 있어도 건너뛰고 data 청크 앞에서 멈춘다. */
+    private fun parseWav(inp: InputStream): IntArray? {
+        try {
+            val riff = ByteArray(12)
+            var n = 0
+            while (n < 12) { val r = inp.read(riff, n, 12 - n); if (r < 0) return null; n += r }
+            if (String(riff, 0, 4, Charsets.US_ASCII) != "RIFF" || String(riff, 8, 4, Charsets.US_ASCII) != "WAVE") return null
+            var sr = 0; var ch = 0; var bits = 0
+            val h = ByteArray(8)
+            while (true) {
+                n = 0
+                while (n < 8) { val r = inp.read(h, n, 8 - n); if (r < 0) return null; n += r }
+                val id = String(h, 0, 4, Charsets.US_ASCII)
+                val size = java.nio.ByteBuffer.wrap(h, 4, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+                if (size < 0) return null
+                if (id == "fmt ") {
+                    val take = minOf(size, 40)
+                    val body = ByteArray(take)
+                    n = 0
+                    while (n < take) { val r = inp.read(body, n, take - n); if (r < 0) return null; n += r }
+                    if (size > take && !skipBytes(inp, size - take)) return null
+                    if (take < 16) return null
+                    val bb = java.nio.ByteBuffer.wrap(body).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    val fmt = bb.getShort(0).toInt() and 0xFFFF
+                    ch = bb.getShort(2).toInt() and 0xFFFF
+                    sr = bb.getInt(4)
+                    bits = bb.getShort(14).toInt() and 0xFFFF
+                    // PCM(1) 또는 WAVE_FORMAT_EXTENSIBLE(0xFFFE) 안의 PCM(1)만 받는다
+                    if (fmt != 1 && !(fmt == 0xFFFE && take >= 26 && (bb.getShort(24).toInt() and 0xFFFF) == 1)) return null
+                } else if (id == "data") {
+                    if (sr == 0 || ch == 0 || bits == 0) return null
+                    return intArrayOf(sr, ch, bits)
+                } else {
+                    if (!skipBytes(inp, size + (size and 1))) return null
+                }
+            }
+        } catch (e: Throwable) {
+            return null
+        }
+    }
+
+    private fun skipBytes(inp: InputStream, len: Int): Boolean {
+        var left = len
+        val junk = ByteArray(1024)
+        while (left > 0) {
+            val r = inp.read(junk, 0, minOf(left, junk.size))
+            if (r < 0) return false
+            left -= r
+        }
+        return true
+    }
+
     /** k100으로 읽는다. 시작도 못 하고 실패하면 false를 돌려줘 호출한 쪽이 기본 음성으로 되돌아가게 한다 */
     private fun k100Play(url: String, text: String, gen: Int): Boolean {
         var track: android.media.AudioTrack? = null
         var c: HttpURLConnection? = null
         try {
             c = URL(url).openConnection() as HttpURLConnection
-            c.connectTimeout = 3000; c.readTimeout = 20000
+            c.connectTimeout = 3000; c.readTimeout = 15000
             c.requestMethod = "POST"; c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
             c.outputStream.use { it.write(JSONObject().put("input", text).put("response_format", "wav").toString().toByteArray()) }
             if (c.responseCode != 200) return false
             val inp = c.inputStream
-            val hd = ByteArray(44)
-            var n = 0
-            while (n < 44) { val r = inp.read(hd, n, 44 - n); if (r < 0) return false; n += r }
-            val sr = java.nio.ByteBuffer.wrap(hd, 24, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
-            if (sr !in 8000..48000) return false
-            val min = android.media.AudioTrack.getMinBufferSize(sr, android.media.AudioFormat.CHANNEL_OUT_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT)
+            val wav = parseWav(inp) ?: return false
+            val sr = wav[0]; val ch = wav[1]; val bits = wav[2]
+            if (bits != 16 || ch !in 1..2 || sr !in 8000..48000) return false
+            val mask = if (ch == 2) android.media.AudioFormat.CHANNEL_OUT_STEREO else android.media.AudioFormat.CHANNEL_OUT_MONO
+            val min = android.media.AudioTrack.getMinBufferSize(sr, mask, android.media.AudioFormat.ENCODING_PCM_16BIT)
+            if (min <= 0) return false
+            // 출력 경로는 기기 TTS와 같은 미디어(USAGE_MEDIA)다. USAGE_ASSISTANT로 보내면 차량 헤드유닛의
+            // '음성 안내' 볼륨이 0이거나 다른 스피커로 빠져 소리가 안 들릴 수 있다.
             track = android.media.AudioTrack.Builder()
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                .setAudioFormat(android.media.AudioFormat.Builder().setSampleRate(sr).setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO).build())
-                .setBufferSizeInBytes(maxOf(min, sr / 2 * 2)).setTransferMode(android.media.AudioTrack.MODE_STREAM).build()
-            // 첫 소리가 준비될 때까지 기다린 뒤 재생을 시작한다(그 전에 실패하면 기본 음성으로 되돌아간다)
-            val buf = ByteArray(8192)
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setAudioFormat(android.media.AudioFormat.Builder().setSampleRate(sr).setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).setChannelMask(mask).build())
+                .setBufferSizeInBytes(maxOf(min, sr * ch * 2 / 2)).setTransferMode(android.media.AudioTrack.MODE_STREAM).build()
+            track.setVolume(1.0f)
+            // 한 샘플 프레임 크기(ch * 2바이트)의 배수로 읽어야 채널이 어긋나지 않는다
+            val frame = ch * 2
+            val buf = ByteArray(8192 - (8192 % frame))
             var started = false
             while (true) {
                 val r = inp.read(buf)
                 if (r < 0) break
-                if (gen != k100Gen) { track.release(); return true }
+                if (gen != k100Gen) return true
                 if (!started) { started = true; k100Track = track; track.play() }
                 var off = 0
                 while (off < r) {
