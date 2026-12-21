@@ -1192,6 +1192,7 @@ class MainActivity : Activity() {
             o.put("err", e.message ?: "")
         }
         o.put("googleTts", try { packageManager.getPackageInfo("com.google.android.tts", 0); true } catch (e: Exception) { false })
+        o.put("k100Status", k100Last).put("k100Url", k100LastUrl)
         return o.toString()
     }
 
@@ -1240,11 +1241,21 @@ class MainActivity : Activity() {
     @Volatile private var k100Gen = 0
     @Volatile private var k100Track: android.media.AudioTrack? = null
     @Volatile private var k100DownUntil = 0L  // 서버가 안 닿았을 때 잠시 건너뛰어 지연을 막는다
+    @Volatile private var k100Last = "아직 시도 안 함"
+    @Volatile private var k100LastUrl = ""
+    @Volatile private var k100ToastAt = 0L
 
     private fun k100Url(): String {
         if (!useHermes() || !hIsTail()) return ""
         val h = try { Uri.parse(hUrl()).host ?: "" } catch (e: Exception) { "" }
         return if (h.isEmpty()) "" else "http://$h:8801/v1/audio/speech"
+    }
+
+    private fun k100SkipReason(): String = when {
+        aiProv() != "hermes" -> "건너뜀: AI가 헤르메스가 아님 (${aiProv()})"
+        hUrl().isEmpty() || hKey().isEmpty() -> "건너뜀: 헤르메스 주소 또는 키 없음"
+        !hIsTail() -> "건너뜀: Tailscale 주소(100.x / *.ts.net)가 아님"
+        else -> "건너뜀: 헤르메스 주소 파싱 실패"
     }
 
     private fun stopK100() {
@@ -1315,11 +1326,21 @@ class MainActivity : Activity() {
             c.requestMethod = "POST"; c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
             c.outputStream.use { it.write(JSONObject().put("input", text).put("response_format", "wav").toString().toByteArray()) }
-            if (c.responseCode != 200) return false
+            if (c.responseCode != 200) {
+                val err = try { c.errorStream?.bufferedReader()?.readText()?.take(120)?.trim() ?: "" } catch (_: Throwable) { "" }
+                k100Last = "HTTP ${c.responseCode}" + if (err.isNotEmpty()) ": $err" else ""
+                return false
+            }
             val inp = c.inputStream
-            val wav = parseWav(inp) ?: return false
+            val wav = parseWav(inp) ?: run {
+                k100Last = "WAV 형식 오류 (Content-Type: ${c.contentType ?: "없음"})"
+                return false
+            }
             val sr = wav[0]; val ch = wav[1]; val bits = wav[2]
-            if (bits != 16 || ch !in 1..2 || sr !in 8000..48000) return false
+            if (bits != 16 || ch !in 1..2 || sr !in 8000..48000) {
+                k100Last = "오디오 규격 미지원 (${sr}Hz ${ch}ch ${bits}bit)"
+                return false
+            }
             val mask = if (ch == 2) android.media.AudioFormat.CHANNEL_OUT_STEREO else android.media.AudioFormat.CHANNEL_OUT_MONO
             val min = android.media.AudioTrack.getMinBufferSize(sr, mask, android.media.AudioFormat.ENCODING_PCM_16BIT)
             if (min <= 0) return false
@@ -1346,7 +1367,8 @@ class MainActivity : Activity() {
                     off += w
                 }
             }
-            if (!started) return false
+            if (!started) { k100Last = "오디오 데이터 없음 (빈 응답)"; return false }
+            k100Last = "성공 (${sr}Hz ${ch}ch)"
             // 남은 소리가 다 나올 때까지 기다린다
             var last = -1; var same = 0
             while (gen == k100Gen && same < 6) {
@@ -1356,6 +1378,9 @@ class MainActivity : Activity() {
             }
             return true
         } catch (e: Throwable) {
+            if (track?.let { k100Track === it } != true) {
+                k100Last = "${e.javaClass.simpleName}: ${e.message ?: "연결 실패"}"
+            }
             return track?.let { k100Track === it } == true  // 소리가 이미 나갔다면 되돌아가지 않는다
         } finally {
             try { c?.disconnect() } catch (e: Throwable) { }
@@ -1365,6 +1390,12 @@ class MainActivity : Activity() {
 
     private fun speak(text: String) {
         val u = k100Url()
+        if (u.isEmpty()) {
+            k100Last = k100SkipReason()
+            k100LastUrl = hUrl()
+        } else {
+            k100LastUrl = u
+        }
         if (u.isNotEmpty() && text.length <= 500 && System.currentTimeMillis() >= k100DownUntil) {
             val id = "cmd-" + (++speakSeq)
             speakUttId = id
@@ -1373,11 +1404,20 @@ class MainActivity : Activity() {
             stopK100()
             val gen = k100Gen
             k100Exec.execute {
-                val ok = try { k100Play(u, text, gen) } catch (e: Throwable) { false }
+                val ok = try { k100Play(u, text, gen) } catch (e: Throwable) {
+                    k100Last = "${e.javaClass.simpleName}: ${e.message ?: "오류"}"
+                    false
+                }
                 main.post {
                     if (destroyed) return@post
+                    js("onK100Status", JSONObject().put("status", k100Last).put("url", k100LastUrl))
                     if (!ok && gen == k100Gen) {
                         k100DownUntil = System.currentTimeMillis() + 60000
+                        val now = System.currentTimeMillis()
+                        if (now - k100ToastAt > 20000) {
+                            k100ToastAt = now
+                            Toast.makeText(applicationContext, "k100 실패 → 기기음성: $k100Last", Toast.LENGTH_LONG).show()
+                        }
                         speakSystem(text, id)  // k100 서버에 못 닿으면 기존 음성으로
                     } else if (gen == k100Gen) {
                         js("onNativeTtsDone", JSONObject().put("id", id))
@@ -1389,6 +1429,8 @@ class MainActivity : Activity() {
             }
             return
         }
+        if (u.isNotEmpty() && text.length > 500) k100Last = "건너뜀: 문장 500자 초과 (${text.length}자)"
+        js("onK100Status", JSONObject().put("status", k100Last).put("url", k100LastUrl))
         stopK100()
         speakSystem(text, null)
     }
