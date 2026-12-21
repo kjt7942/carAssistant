@@ -1370,17 +1370,25 @@ class MainActivity : Activity() {
             val frame = ch * bps
             val buf = ByteArray(8192 - (8192 % frame))
             var started = false
+            // 네트워크는 아무 크기(홀수 바이트 포함)로 쪼개 보내지만 AudioTrack은 프레임 배수만 받는다.
+            // 프레임에 못 미친 나머지 바이트는 버퍼 앞에 남겨 다음 읽기와 이어 붙인다.
+            var have = 0
             while (true) {
-                val r = inp.read(buf)
+                val r = inp.read(buf, have, buf.size - have)
                 if (r < 0) break
                 if (gen != k100Gen) return true
+                have += r
+                val n = have - (have % frame)
+                if (n == 0) continue
                 if (!started) { started = true; k100Track = track; track.play() }
                 var off = 0
-                while (off < r) {
-                    val w = track.write(buf, off, r - off)
-                    if (w <= 0) throw RuntimeException("write $w")
+                while (off < n) {
+                    val w = track.write(buf, off, n - off)
+                    if (w <= 0) throw RuntimeException("AudioTrack write $w")
                     off += w
                 }
+                have -= n
+                if (have > 0) System.arraycopy(buf, n, buf, 0, have)
             }
             if (!started) { k100Last = "오디오 데이터 없음 (빈 응답)"; return false }
             k100Last = "성공 (${sr}Hz ${ch}ch ${bits}bit)"
@@ -1393,9 +1401,8 @@ class MainActivity : Activity() {
             }
             return true
         } catch (e: Throwable) {
-            if (track?.let { k100Track === it } != true) {
-                k100Last = "${e.javaClass.simpleName}: ${e.message ?: "연결 실패"}"
-            }
+            val playing = track?.let { k100Track === it } == true
+            k100Last = (if (playing) "재생 중 오류: " else "") + "${e.javaClass.simpleName}: ${e.message ?: "연결 실패"}"
             return track?.let { k100Track === it } == true  // 소리가 이미 나갔다면 되돌아가지 않는다
         } finally {
             try { c?.disconnect() } catch (e: Throwable) { }
