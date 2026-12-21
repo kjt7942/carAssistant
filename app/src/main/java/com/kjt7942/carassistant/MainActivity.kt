@@ -1240,7 +1240,7 @@ class MainActivity : Activity() {
     private val k100Exec = Executors.newSingleThreadExecutor()
     @Volatile private var k100Gen = 0
     @Volatile private var k100Track: android.media.AudioTrack? = null
-    @Volatile private var k100DownUntil = 0L  // 서버가 안 닿았을 때 잠시 건너뛰어 지연을 막는다
+    @Volatile private var k100DownUntil = 0L  // 서버가 응답하지 않았을 때 20초 건너뛰어 지연을 막는다 (VPN 꺼짐은 제외)
     @Volatile private var k100Last = "아직 시도 안 함"
     @Volatile private var k100LastUrl = ""
     @Volatile private var k100ToastAt = 0L
@@ -1426,7 +1426,14 @@ class MainActivity : Activity() {
             stopK100()
             val gen = k100Gen
             k100Exec.execute {
-                val ok = try { k100Play(u, text, gen) } catch (e: Throwable) {
+                // 폰에서는 앱을 끌 때 Tailscale을 끊으므로, 막 켰을 때는 VPN이 아직 연결 중일 수 있다.
+                // 이때는 연결을 요청하고 잠깐 기다린다. 그래도 꺼져 있으면 서버 탓이 아니니 건너뛰기 시간을 두지 않는다.
+                if (vpnOff()) ensureVpn(2500)
+                val vpnDown = vpnOff()
+                val ok = if (vpnDown || gen != k100Gen) {
+                    if (vpnDown) k100Last = "Tailscale VPN 꺼짐 → 기기 음성"
+                    false
+                } else try { k100Play(u, text, gen) } catch (e: Throwable) {
                     k100Last = "${e.javaClass.simpleName}: ${e.message ?: "오류"}"
                     false
                 }
@@ -1434,7 +1441,7 @@ class MainActivity : Activity() {
                     if (destroyed) return@post
                     js("onK100Status", JSONObject().put("status", k100Last).put("url", k100LastUrl))
                     if (!ok && gen == k100Gen) {
-                        k100DownUntil = System.currentTimeMillis() + 60000
+                        if (!vpnDown) k100DownUntil = System.currentTimeMillis() + 20000
                         val now = System.currentTimeMillis()
                         if (now - k100ToastAt > 20000) {
                             k100ToastAt = now
