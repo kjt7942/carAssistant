@@ -600,6 +600,7 @@ html[data-dim="3"] .gd{opacity:.8}
         <button type="button" data-go="phMt"><b>정비 내역</b><small id="fnMt"></small></button>
         <button type="button" data-go="phMm"><b>메모</b><small id="fnMm"></small></button>
       </div>
+      <div class="op-r" id="safetyRow" hidden><div class="op-n">안전운전 알림<small id="safetyHint">진행 방향 단속카메라 음성 안내</small></div><div class="sg" id="safetyToggle"><button type="button" data-v="1">켜짐</button><button type="button" data-v="0">꺼짐</button></div></div>
       <div class="fn-al" id="fnAl" hidden></div>
     </div>
 
@@ -1240,6 +1241,13 @@ html[data-dim="3"] .gd{opacity:.8}
   function command(raw,fromAi){
     var bc=browserCmd(raw);if(bc!==null)return bc;
     var t=raw.replace(/\s+/g,'');
+    var sa=t.match(/^(?:안전운전|단속카메라|카메라)알림(켜|꺼)(?:줘|주세요)?[.!]?$/);
+    if(sa){
+      if(!A||!A.setSafetyAlerts)return '안전운전 알림을 쓰려면 앱을 최신 버전으로 업데이트해 주세요.';
+      var enabled=sa[1]==='켜';A.setSafetyAlerts(enabled);
+      if(enabled&&!A.safetyLocationGranted())return '정확한 위치 권한을 허용하면 안전운전 알림이 시작됩니다.';
+      return enabled?'안전운전 알림을 켰습니다.':'안전운전 알림을 껐습니다.';
+    }
     if(!fromAi&&isLiveCommand(raw)){
       if(liveId)return '이미 라이브 대화 중입니다.';
       if(!A||!A.liveStart)return '라이브 모드를 쓰려면 앱을 최신 버전으로 업데이트해 주세요.';
@@ -1417,7 +1425,7 @@ html[data-dim="3"] .gd{opacity:.8}
     return c;
   }
   /* AI가 고를 수 있는 명령: 모두 이 앱의 정해진 명령 처리기가 그대로 알아듣는 말이다 */
-  var AI_CMDS=['라디오 켜','음악 틀어','네비 켜','블루투스 열어','비디오 열어','카링크 켜','<앱 이름> 열어',
+  var AI_CMDS=['안전운전 알림 켜','안전운전 알림 꺼','라디오 켜','음악 틀어','네비 켜','블루투스 열어','비디오 열어','카링크 켜','<앱 이름> 열어',
     '브레이브로 <사이트 이름> 열어줘','브레이브로 <검색어> 검색해줘','크롬으로 <검색어> 검색해줘',
     '날씨','몇시','날짜','24시간','12시간',
     '메모 <메모할 내용>','메모 읽어줘','<정비 항목> 언제 했어','정비','<루틴 이름>','동기화','새로고침','MBC 라디오 틀어','<채널 이름> 틀어','MBC 라디오 90.5 저장','다음 방송','이전 방송','다음 주파수','이전 주파수','라디오 <주파수 예: 93.1>','다음 곡','이전 곡','음악 일시정지','전화 받아','전화 끊어','<이름>에게 전화해','<이름> 010 1234 5678 저장','휴대폰 연락처 불러와','통화기록 불러와','통화기록 보여줘','최근 통화 알려줘','부재중 전화 알려줘','마지막 통화한 사람에게 전화','문자 읽어줘','<연락처 이름>에게 전화해'];
@@ -2457,7 +2465,14 @@ html[data-dim="3"] .gd{opacity:.8}
     [].forEach.call(document.querySelectorAll('.op-pane'),function(p){p.hidden=p.getAttribute('data-p')!==opTab});
   }
   /* 기능 탭 카드와 알림: 평소에는 알림이 없고, 연결 문제나 정비 예정이 있을 때만 나타난다 */
+  function safetyDraw(enabled,hasPermission){
+    $('safetyRow').hidden=!(A&&A.setSafetyAlerts);
+    sgMark('safetyToggle',enabled?'1':'0');
+    $('safetyHint').textContent=enabled&&!hasPermission?'정확한 위치 권한이 필요합니다':'진행 방향 단속카메라 음성 안내';
+  }
+  window.onSafetyAlerts=function(state){safetyDraw(state.enabled,state.hasPermission)};
   function fnDraw(){
+    safetyDraw(!!(A&&A.safetyAlertsEnabled&&A.safetyAlertsEnabled()),!!(A&&A.safetyLocationGranted&&A.safetyLocationGranted()));
     var rl=live(D.routines).map(function(r){return r.name}),ml=maintList(),mm=memoList().filter(function(x){return !x.done}),du=maintDue(14);
     $('fnRt').textContent=rl.length?rl.slice(0,3).join(' · ')+(rl.length>3?' 외 '+(rl.length-3):'')+' · '+rl.length+'개':'등록된 루틴 없음';
     $('fnMt').innerHTML=(du.length?'<em>'+esc(dueText(du[0]))+'</em><br>':'')+(ml.length?'기록 '+ml.length+'건':'등록된 기록 없음');
@@ -2484,6 +2499,7 @@ html[data-dim="3"] .gd{opacity:.8}
   $('opClose').addEventListener('click',function(){$('op').hidden=true;fromOp=false});
   $('pvs').addEventListener('click',function(ev){var c=ev.target.closest('.pvcard');if(c)setTheme(c.getAttribute('data-th'))});
   function sgClick(id,fn){$(id).addEventListener('click',function(ev){var b=ev.target.closest('button');if(b)fn(b.getAttribute('data-v'))})}
+  sgClick('safetyToggle',function(v){if(A&&A.setSafetyAlerts)A.setSafetyAlerts(v==='1')});
   sgClick('opBar',function(v){setBar(v==='1')});
   sgClick('opFmt',function(v){setFmt(v==='1')});
   sgClick('opDim',function(v){setDim(v)});

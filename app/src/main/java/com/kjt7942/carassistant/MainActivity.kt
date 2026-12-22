@@ -366,6 +366,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        KeepAliveService.assistantAudioBusy = safetyAudioBusy
 
         web = WebView(this)
         setContentView(web)
@@ -446,6 +447,27 @@ class MainActivity : Activity() {
     }
 
     private var inFront = false
+    private var recognitionBusy = false
+    private val safetyAudioBusy: () -> Boolean = {
+        recognitionBusy || liveSession != null || speakFocusHeld ||
+            k100Track != null || tts?.isSpeaking == true || inCall()
+    }
+
+    private fun refreshSafetyService() {
+        if (!inFront || !KeepAliveService.safetyEnabled(this) ||
+            !granted(Manifest.permission.ACCESS_FINE_LOCATION)
+        ) return
+        runCatching {
+            startForegroundService(Intent(this, KeepAliveService::class.java)
+                .setAction(KeepAliveService.ACTION_REFRESH_SAFETY))
+        }
+    }
+
+    private fun pushSafetySetting() {
+        js("onSafetyAlerts", JSONObject()
+            .put("enabled", KeepAliveService.safetyEnabled(this))
+            .put("hasPermission", granted(Manifest.permission.ACCESS_FINE_LOCATION)))
+    }
     private var backAt = 0L
 
     override fun onNewIntent(intent: Intent) {
@@ -471,6 +493,8 @@ class MainActivity : Activity() {
         try { web.onResume() } catch (e: Exception) {}
         applyFullscreen()
         startLocation()
+        refreshSafetyService()
+        pushSafetySetting()
         // 절전에서 깨어났으면(다시 시동) 한 번 확인한다. 같은 시동 안에서는 다시 확인하지 않는다.
         if (schedulerOn && !checking) autoCheck()
     }
@@ -513,6 +537,7 @@ class MainActivity : Activity() {
         getSharedPreferences("ui", MODE_PRIVATE).getBoolean("tsOff", resources.configuration.smallestScreenWidthDp < 600)
 
     override fun onDestroy() {
+        if (KeepAliveService.assistantAudioBusy === safetyAudioBusy) KeepAliveService.assistantAudioBusy = null
         stopLive()
         if (isFinishing && !isChangingConfigurations) {
             try { stopService(Intent(this, KeepAliveService::class.java)) } catch (e: Exception) {}
@@ -566,6 +591,8 @@ class MainActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         startLocation()
+        refreshSafetyService()
+        pushSafetySetting()
         js("onNativePerms", JSONObject().put("ok", hasLocation()))
     }
 
@@ -1206,6 +1233,7 @@ class MainActivity : Activity() {
     private var speakUttId = ""
 
     private fun holdSpeakFocus() {
+        KeepAliveService.stopSafetySpeech()
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             if (speakFocusReq == null) {
@@ -1567,6 +1595,7 @@ class MainActivity : Activity() {
     }
 
     private fun abandonFocus() {
+        recognitionBusy = false
         main.removeCallbacks(focusRelease)
         val pr = getSharedPreferences("upd", MODE_PRIVATE)
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -1699,6 +1728,8 @@ class MainActivity : Activity() {
             r.cancel()
         } catch (e: Exception) {
         }
+        KeepAliveService.stopSafetySpeech()
+        recognitionBusy = true
         if (fromUser) {
             beep()
             main.postDelayed({
@@ -1727,6 +1758,7 @@ class MainActivity : Activity() {
             r.startListening(i)
         } catch (e: Exception) {
             if (sttCancelled || gen != sttGen) return
+            recognitionBusy = false
             resetRecognizer()
             js("onNativeSpeech", speechEvent("error", "인식기를 시작하지 못했습니다"))
         }
@@ -1906,6 +1938,7 @@ class MainActivity : Activity() {
         runCatching { tts?.stop() }
         abandonFocus()
         abandonSpeakFocus()
+        KeepAliveService.stopSafetySpeech()
         val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(LiveSession.attributes)
@@ -2715,6 +2748,27 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun requestPerms() {
             main.post { requestPermissions(perms, reqCode) }
+        }
+
+        @JavascriptInterface
+        fun safetyAlertsEnabled(): Boolean = KeepAliveService.safetyEnabled(this@MainActivity)
+
+        @JavascriptInterface
+        fun safetyLocationGranted(): Boolean = granted(Manifest.permission.ACCESS_FINE_LOCATION)
+
+        @JavascriptInterface
+        fun setSafetyAlerts(enabled: Boolean) {
+            main.post {
+                KeepAliveService.saveSafetyEnabled(this@MainActivity, enabled)
+                if (enabled && inFront && !safetyLocationGranted()) {
+                    requestPermissions(
+                        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                        reqCode
+                    )
+                }
+                refreshSafetyService()
+                pushSafetySetting()
+            }
         }
 
         @JavascriptInterface
