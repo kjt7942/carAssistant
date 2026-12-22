@@ -13,6 +13,7 @@ dependencies {
     implementation("androidx.databinding:viewbinding:8.5.2")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.viewpager2:viewpager2:1.0.0")
+    testImplementation("junit:junit:4.13.2")
 }
 
 // 앱(네이티브) 버전: 자바/코틀린, 매니페스트, gradle을 바꿀 때만 native-version.txt를 1 올립니다.

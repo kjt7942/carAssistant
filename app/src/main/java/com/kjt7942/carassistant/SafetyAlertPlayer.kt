@@ -6,6 +6,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
@@ -26,6 +27,7 @@ internal class SafetyAlertPlayer(context: Context) {
     private var ready = false
     private var sequence = 0
     private var playing: String? = null
+    private var endedAt = Long.MIN_VALUE / 2
     private var delivered: (() -> Unit)? = null
     private val timeout = Runnable { stop() }
     private val tts = TextToSpeech(context) { status -> main.post { initialize(status) } }
@@ -80,7 +82,11 @@ internal class SafetyAlertPlayer(context: Context) {
         }
     }
 
+    /** 우리 안내의 끝소리를 다른 내비로 착각하지 않도록 끝난 뒤 2초까지 참이다. */
+    fun recentlySpoke() = playing != null || SystemClock.elapsedRealtime() - endedAt < 2000
+
     private fun releaseFocus() {
+        endedAt = SystemClock.elapsedRealtime()
         playing = null
         delivered = null
         main.removeCallbacks(timeout)

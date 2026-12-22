@@ -60,6 +60,12 @@ button.main-btn:active{background:var(--fg-dim)}
 input.ak-in{font:inherit;font-size:max(16px,min(3.6vh,2.4vw));color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1.4vh 14px;width:100%;box-sizing:border-box;-webkit-user-select:text;user-select:text}
 .upd{position:fixed;left:0;right:0;top:0;display:flex;align-items:center;justify-content:center;gap:14px;padding:10px 16px;background:var(--line);color:var(--fg);font-size:18px;z-index:5}
 .upd[hidden]{display:none}
+.sfn{position:fixed;inset:0;pointer-events:none;z-index:7;border:max(6px,1.2vh) solid var(--warn);box-sizing:border-box;display:flex;align-items:flex-start;justify-content:center;animation:sfn 1s ease-in-out infinite alternate}
+.sfn span{margin-top:2vh;padding:1.2vh 28px;border-radius:14px;background:var(--panel);color:var(--warn);font-size:min(9vh,5vw);font-weight:700;text-align:center;word-break:keep-all}
+.sfn.over{border-color:var(--bad)}
+.sfn.over span{background:var(--bad);color:#fff}
+@keyframes sfn{to{border-color:transparent}}
+@media (prefers-reduced-motion:reduce){.sfn{animation:none}}
 @media (orientation:portrait){
   .btns{flex-wrap:nowrap;justify-content:stretch;gap:8px}
   button{min-width:0;flex:1 1 0;font-size:17px;padding:0 4px}
@@ -507,6 +513,7 @@ html[data-dim="3"] .gd{opacity:.8}
   </div>
 </div>
 
+<div class="sfn" id="sfn" hidden><span></span></div>
 <div class="upd" id="upd" hidden><span id="updTxt"></span><button id="updBtn" type="button" hidden>지금 설치</button></div>
 
 <div class="ov" id="livePanel" role="dialog" aria-labelledby="liveState" hidden>
@@ -2468,8 +2475,16 @@ html[data-dim="3"] .gd{opacity:.8}
   function safetyDraw(enabled,hasPermission){
     $('safetyRow').hidden=!(A&&A.setSafetyAlerts);
     sgMark('safetyToggle',enabled?'1':'0');
-    $('safetyHint').textContent=enabled&&!hasPermission?'정확한 위치 권한이 필요합니다':'방지턱·단속카메라 음성 안내';
+    $('safetyHint').textContent=enabled&&!hasPermission?'정확한 위치 권한이 필요합니다':'방지턱·단속카메라·과속 안내 (내비 안내가 들리면 5분간 음성 쉼)';
   }
+  /* 앞쪽 안전 정보가 있는 동안 1초마다 온다. 4초 동안 오지 않으면 지나간 것으로 보고 지운다 */
+  var sfnT=0;
+  window.onSafetyNotice=function(n){
+    var e=$('sfn');
+    e.firstChild.textContent=(n.speeding?'감속 · ':'')+n.title+(n.meters>=10?' · '+Math.round(n.meters/10)*10+'m':'');
+    e.classList.toggle('over',!!n.speeding);e.hidden=false;
+    clearTimeout(sfnT);sfnT=setTimeout(function(){e.hidden=true},4000);
+  };
   window.onSafetyAlerts=function(state){safetyDraw(state.enabled,state.hasPermission)};
   function fnDraw(){
     safetyDraw(!!(A&&A.safetyAlertsEnabled&&A.safetyAlertsEnabled()),!!(A&&A.safetyLocationGranted&&A.safetyLocationGranted()));

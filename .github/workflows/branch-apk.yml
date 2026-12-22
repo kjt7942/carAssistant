@@ -31,8 +31,12 @@ jobs:
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/carAssistant.jks"
           echo "KEYSTORE_PATH=$RUNNER_TEMP/carAssistant.jks" >> "$GITHUB_ENV"
 
+      # 번호가 없으면 앱이 latest 릴리스(main)의 옛 화면을 내려받아 이 브랜치의 화면을 덮는다.
+      - name: Stamp UI build number
+        run: sed -i "s/__UI_BUILD__/999999/" app/src/main/assets/index.html
+
       - name: Build test APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:

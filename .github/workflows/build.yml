@@ -48,7 +48,7 @@ jobs:
         run: head -c 420000 /dev/urandom > app/src/main/assets/pad.bin
 
       - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:

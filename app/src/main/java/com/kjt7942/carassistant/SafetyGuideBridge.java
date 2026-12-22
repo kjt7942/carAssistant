@@ -31,38 +31,39 @@ import com.kakaomobility.knsdk.guidance.knguidance.voiceguide.KNGuide_Voice;
 import com.kakaomobility.knsdk.trip.kntrip.KNTrip;
 import com.kakaomobility.knsdk.trip.kntrip.knroute.KNRoute;
 
-import java.util.HashSet;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 import kotlin.Unit;
 
 /**
  * 카카오모빌리티 길찾기 SDK의 "안전 운행 모드"(지도·경로 없이 주변 방지턱·단속카메라를 받는다)를 켜고 끈다.
- * SDK가 거리별로 보내는 음성 이벤트(shouldPlayVoiceGuide)를 신호로 삼아 항목마다 한 번만 listener에 알리고,
- * SDK 자체 음성은 재생하지 않는다(읽기는 앱의 안내 음성이 맡는다).
+ * SDK가 음성을 낼 시점(shouldPlayVoiceGuide)과 위치가 바뀔 때마다 앞쪽 안전 정보와 속도를 listener에 알린다.
+ * SDK 자체 음성은 재생하지 않는다(무엇을 언제 읽을지는 SafetyTracker와 앱의 안내 음성이 맡는다).
  */
 public final class SafetyGuideBridge implements
         KNGuidance_GuideStateDelegate, KNGuidance_LocationGuideDelegate, KNGuidance_RouteGuideDelegate,
         KNGuidance_SafetyGuideDelegate, KNGuidance_VoiceGuideDelegate, KNGuidance_CitsGuideDelegate {
 
     public interface Listener {
-        void onSafety(String code, int speedLimitKmh);
+        /** 메인 스레드에서 부른다. triggered는 SDK가 지금 음성 안내할 항목이며, 위치만 바뀌었으면 null. */
+        void onSafety(List<SafetyItem> items, SafetyItem triggered, int speedKmh);
     }
 
     // 카카오 콘솔 > 카어시스턴트 > 플랫폼 키 > 네이티브 앱 키(패키지 com.kjt7942.carassistant). 클라이언트 키라 비밀이 아니다.
     private static final String APP_KEY = "dfd0c292a9737834e079944bc278cc85";
-    private static final int SPOKEN_LIMIT = 200;
+    private static final long RETRY_MS = 60_000;
 
     private static boolean installed;
 
     private final Application app;
     private final Listener listener;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Set<Integer> spoken = new HashSet<>();
+    private final Runnable retry = this::start;
     private boolean wanted;
     private boolean initializing;
     private boolean ready;
+    private boolean background;
 
     public SafetyGuideBridge(Application app, Listener listener) {
         this.app = app;
@@ -71,20 +72,30 @@ public final class SafetyGuideBridge implements
 
     public void start() {
         wanted = true;
+        main.removeCallbacks(retry);
         if (ready) begin();
         else if (!initializing) initialize();
     }
 
     public void stop() {
         wanted = false;
+        main.removeCallbacks(retry);
         if (ready) KNSDK.INSTANCE.sharedGuidance().stop();
+    }
+
+    /** 앱 화면이 가려지거나 돌아온 것을 SDK에 알린다. 안내 중이면 SDK가 뒤에서도 위치를 계속 받는다. */
+    public void setBackground(boolean value) {
+        background = value;
+        if (!ready) return;
+        if (value) KNSDK.INSTANCE.handleDidEnterBackground();
+        else KNSDK.INSTANCE.handleWillEnterForeground();
     }
 
     private void initialize() {
         initializing = true;
         if (!installed) {
             Log.i("SafetyGuide", "SDK 설치·초기화 시작");
-        KNSDK.INSTANCE.install(app, app.getFilesDir() + "/knsdk");
+            KNSDK.INSTANCE.install(app, app.getFilesDir() + "/knsdk");
             installed = true;
         }
         KNSDK.INSTANCE.setDelegate(new KNSDKDelegate() {
@@ -98,8 +109,9 @@ public final class SafetyGuideBridge implements
                 KNLanguageType.KNLanguageType_KOREAN, (KNError err) -> {
                     main.post(() -> {
                         initializing = false;
-                        if (err != null) { // 다음 켜기 때 다시 시도한다
+                        if (err != null) { // 시동 직후 인터넷이 없을 수 있어 잠시 뒤 다시 시도한다
                             Log.w("SafetyGuide", "SDK 초기화 실패: " + err.getCode() + " " + err.getMsg());
+                            if (wanted) main.postDelayed(retry, RETRY_MS);
                             return;
                         }
                         Log.i("SafetyGuide", "SDK 초기화 성공");
@@ -120,6 +132,7 @@ public final class SafetyGuideBridge implements
         g.setVoiceGuideDelegate(this);
         g.setCitsGuideDelegate(this);
         g.startWithoutTrip();
+        if (background) setBackground(true);
     }
 
     @Override
@@ -127,13 +140,34 @@ public final class SafetyGuideBridge implements
         Object target = voice.getGuideObj();
         if (target instanceof KNSafety) {
             KNSafety s = (KNSafety) target;
-            if (spoken.size() > SPOKEN_LIMIT) spoken.clear();
-            if (spoken.add(s.getSafetyId())) {
-                Log.i("SafetyGuide", "안내 " + s.getCode().name());
-                listener.onSafety(s.getCode().name(), s instanceof KNSafety_Camera ? ((KNSafety_Camera) s).getSpeedLimit() : 0);
-            }
+            Log.i("SafetyGuide", "안내 시점 " + s.getCode().name() + " " + voice.getVoiceDist().name());
+            notify(guidance, s);
         }
         return false;
+    }
+
+    @Override
+    public void guidanceDidUpdateLocation(KNGuidance guidance, KNGuide_Location location) {
+        notify(guidance, null);
+    }
+
+    private void notify(KNGuidance guidance, KNSafety triggered) {
+        KNGuide_Location at = guidance.getLocationGuide();
+        KNLocation here = at == null ? null : at.getLocation();
+        int speed = at == null || at.getGpsOrigin() == null ? 0 : at.getGpsOrigin().getSpeed();
+        KNGuide_Safety guide = guidance.getSafetyGuide();
+        List<SafetyItem> items = new ArrayList<>();
+        if (guide != null && guide.getSafetiesOnGuide() != null) {
+            for (KNSafety s : guide.getSafetiesOnGuide()) if (!s.getPassed()) items.add(item(s, here));
+        }
+        SafetyItem now = triggered == null ? null : item(triggered, here);
+        main.post(() -> listener.onSafety(items, now, speed));
+    }
+
+    private static SafetyItem item(KNSafety s, KNLocation here) {
+        int limit = s instanceof KNSafety_Camera ? ((KNSafety_Camera) s).getSpeedLimit() : 0;
+        int meters = here == null || s.getLocation() == null ? 0 : here.distToLocation(s.getLocation());
+        return new SafetyItem(s.getSafetyId(), s.getCode().name(), limit, meters);
     }
 
     // ---- 쓰지 않는 콜백 ----
@@ -141,7 +175,6 @@ public final class SafetyGuideBridge implements
     @Override public void didFinishPlayVoiceGuide(KNGuidance g, KNGuide_Voice v) { }
     @Override public void guidanceDidUpdateSafetyGuide(KNGuidance g, KNGuide_Safety s) { }
     @Override public void guidanceDidUpdateAroundSafeties(KNGuidance g, List<? extends KNSafety> s) { }
-    @Override public void guidanceDidUpdateLocation(KNGuidance g, KNGuide_Location l) { }
     @Override public void guidanceGuideStarted(KNGuidance g) { }
     @Override public void guidanceCheckingRouteChange(KNGuidance g) { }
     @Override public void guidanceRouteUnchanged(KNGuidance g) { }

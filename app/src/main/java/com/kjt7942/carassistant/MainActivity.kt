@@ -367,6 +367,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         KeepAliveService.assistantAudioBusy = safetyAudioBusy
+        KeepAliveService.safetyDisplay = safetyDisplay
 
         web = WebView(this)
         setContentView(web)
@@ -453,6 +454,13 @@ class MainActivity : Activity() {
             k100Track != null || tts?.isSpeaking == true || inCall()
     }
 
+    private val safetyDisplay: (SafetyItem, Int) -> Unit = { item, speed ->
+        if (inFront) js("onSafetyNotice", JSONObject()
+            .put("title", safetyTitle(item.code, item.limitKmh))
+            .put("meters", item.meters)
+            .put("speeding", item.speeding(speed)))
+    }
+
     private fun refreshSafetyService() {
         if (!inFront || !KeepAliveService.safetyEnabled(this) ||
             !granted(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -501,10 +509,12 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        KeepAliveService.setBackground(false)
         js("onNativeVisible", JSONObject().put("on", true))
     }
 
     override fun onStop() {
+        KeepAliveService.setBackground(true)
         js("onNativeVisible", JSONObject().put("on", false))
         super.onStop()
     }
@@ -538,6 +548,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         if (KeepAliveService.assistantAudioBusy === safetyAudioBusy) KeepAliveService.assistantAudioBusy = null
+        if (KeepAliveService.safetyDisplay === safetyDisplay) KeepAliveService.safetyDisplay = null
         stopLive()
         if (isFinishing && !isChangingConfigurations) {
             try { stopService(Intent(this, KeepAliveService::class.java)) } catch (e: Exception) {}

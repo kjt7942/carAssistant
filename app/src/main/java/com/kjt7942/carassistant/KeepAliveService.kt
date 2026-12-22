@@ -11,7 +11,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 
 /** 다른 앱(라디오·내비) 뒤에서도 차량 비서와 안전운전(카카오 SDK의 방지턱·단속카메라 안내)을 유지한다. */
@@ -19,6 +22,8 @@ class KeepAliveService : Service() {
     private var tracking = false
     private var player: SafetyAlertPlayer? = null
     private var guide: SafetyGuideBridge? = null
+    private val tracker = SafetyTracker()
+    private var naviUntil = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -76,13 +81,32 @@ class KeepAliveService : Service() {
         }
         tracking = true
         player = SafetyAlertPlayer(applicationContext)
-        guide = (guide ?: SafetyGuideBridge(application) { code, limit -> speak(code, limit) }).also { it.start() }
+        guide = (guide ?: SafetyGuideBridge(application, ::onSafety)).also { it.start() }
     }
 
-    private fun speak(code: String, speedLimitKmh: Int) {
-        if (!tracking || assistantAudioBusy?.invoke() == true) return
-        player?.play(safetyMessage(code, speedLimitKmh) ?: return) {}
+    private fun onSafety(items: List<SafetyItem>, triggered: SafetyItem?, speedKmh: Int) {
+        if (!tracking) return
+        val now = SystemClock.elapsedRealtime()
+        triggered?.let { tracker.trigger(it, now) }
+        val ahead = tracker.ahead(items + listOfNotNull(triggered?.takeIf { t -> items.none { it.id == t.id } }), now)
+        ahead.firstOrNull()?.let { safetyDisplay?.invoke(it, speedKmh) }
+        if (naviSpeaking()) naviUntil = now + NAVI_QUIET_MS
+        if (now < naviUntil || assistantAudioBusy?.invoke() == true) return
+        val notice = tracker.next(ahead, speedKmh) ?: return
+        player?.play(notice.message()) {
+            Log.i("SafetyGuide", "읽음 ${notice.item.meters}m ${speedKmh}km/h: ${notice.message()}")
+            tracker.delivered(notice)
+        }
     }
+
+    /**
+     * 다른 앱이 길안내용 소리를 내는 중인지 본다(권한 불필요).
+     * ponytail: 안내를 일반 미디어 소리로 내는 내비는 알아채지 못한다. 그런 앱이 확인되면 사용 정보 접근 권한으로 앞 화면 앱을 본다.
+     */
+    private fun naviSpeaking(): Boolean = player?.recentlySpoke() != true &&
+        getSystemService(AudioManager::class.java).activePlaybackConfigurations.any {
+            it.audioAttributes.usage == AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+        }
 
     private fun stopTracking() {
         tracking = false
@@ -105,6 +129,12 @@ class KeepAliveService : Service() {
         internal const val ACTION_REFRESH_SAFETY = "com.kjt7942.carassistant.REFRESH_SAFETY"
         private var current: KeepAliveService? = null
         internal var assistantAudioBusy: (() -> Boolean)? = null
+        internal var safetyDisplay: ((SafetyItem, Int) -> Unit)? = null
+        private const val NAVI_QUIET_MS = 5 * 60_000L // 내비 안내가 들린 뒤 우리 음성을 쉬는 시간
+
+        internal fun setBackground(value: Boolean) {
+            current?.guide?.setBackground(value)
+        }
 
         internal fun safetyEnabled(context: Context): Boolean =
             context.getSharedPreferences("safety", Context.MODE_PRIVATE).getBoolean("cameraAlerts", false)
