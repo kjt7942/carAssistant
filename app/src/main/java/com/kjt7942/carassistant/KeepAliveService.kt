@@ -1,7 +1,6 @@
 package com.kjt7942.carassistant
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,42 +10,19 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.location.Location
-import android.location.LocationListener
-import android.location.LocationManager
 import android.os.Build
-import android.os.Bundle
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
-import android.os.SystemClock
 import android.util.Log
-import java.util.concurrent.Executors
-import java.util.zip.GZIPInputStream
 
-/** 다른 앱(라디오·내비) 뒤에서도 차량 비서와 안전운전 GPS를 유지한다. */
+/** 다른 앱(라디오·내비) 뒤에서도 차량 비서와 안전운전(카카오 SDK의 방지턱·단속카메라 안내)을 유지한다. */
 class KeepAliveService : Service() {
-    private lateinit var locations: LocationManager
-    private val main = Handler(Looper.getMainLooper())
-    private val loader = Executors.newSingleThreadExecutor()
-    private var points: List<SafetyPoint> = emptyList()
-    private var loading = false
-    private var destroyed = false
     private var tracking = false
     private var player: SafetyAlertPlayer? = null
-    private val alertHistory = SafetyAlertHistory()
-    private val listener = object : LocationListener {
-        override fun onLocationChanged(location: Location) = considerAlert(location)
-        override fun onProviderEnabled(provider: String) = Unit
-        override fun onProviderDisabled(provider: String) = Unit
-        @Deprecated("Android 10 위치 리스너 호환용")
-        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
-    }
+    private var guide: SafetyGuideBridge? = null
 
     override fun onCreate() {
         super.onCreate()
         current = this
-        locations = getSystemService(LocationManager::class.java)
         val nm = getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             val ch = NotificationChannel(CHANNEL_ID, "백그라운드 실행", NotificationManager.IMPORTANCE_LOW)
@@ -81,7 +57,6 @@ class KeepAliveService : Service() {
         return START_STICKY
     }
 
-    @SuppressLint("MissingPermission")
     private fun refreshSafety() {
         if (!safetyEnabled(this) || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             if (tracking) {
@@ -94,62 +69,31 @@ class KeepAliveService : Service() {
 
         try {
             showForeground(location = true)
-            locations.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, listener, Looper.getMainLooper())
-            tracking = true
         } catch (e: RuntimeException) {
-            Log.w("KeepAliveService", "안전운전 GPS를 시작하지 못했습니다.", e)
+            Log.w("KeepAliveService", "안전운전 서비스를 시작하지 못했습니다.", e)
             showForeground(location = false)
             return
         }
+        tracking = true
         player = SafetyAlertPlayer(applicationContext)
-        if (points.isEmpty() && !loading) {
-            loading = true
-            loader.execute {
-                val loaded = runCatching {
-                    GZIPInputStream(assets.open("safety-cameras.csv.gzip")).bufferedReader().useLines { lines ->
-                        lines.mapIndexed { index, row ->
-                            val (lat, lon, limit) = row.split(',')
-                            SafetyPoint(index, lat.toInt() / 100_000.0, lon.toInt() / 100_000.0, limit.toInt())
-                        }.toList()
-                    }
-                }.onFailure { Log.w("KeepAliveService", "단속카메라 파일을 읽지 못했습니다.", it) }
-                main.post {
-                    if (destroyed) return@post
-                    points = loaded.getOrDefault(emptyList())
-                    loading = false
-                }
-            }
-        }
+        guide = (guide ?: SafetyGuideBridge(application) { code, limit -> speak(code, limit) }).also { it.start() }
     }
 
-    private fun considerAlert(location: Location) {
-        if (!tracking || points.isEmpty()) return
-        val age = SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos
-        if (age !in 0L..4_000_000_000L || !location.hasAccuracy() || location.accuracy > 30) return
-        alertHistory.updatePosition(location.latitude, location.longitude)
-        if (!location.hasSpeed() || !location.hasBearing() ||
-            (location.hasBearingAccuracy() && location.bearingAccuracyDegrees > 30)
-        ) return
-        val fix = DrivingFix(location.latitude, location.longitude, location.bearing.toDouble(), location.speed.toDouble())
-        val alert = alertHistory.nextAlert(fix, points) ?: return
-        if (assistantAudioBusy?.invoke() == true) return
-        player?.play(alert.message()) {
-            alertHistory.record(alert)
-        }
+    private fun speak(code: String, speedLimitKmh: Int) {
+        if (!tracking || assistantAudioBusy?.invoke() == true) return
+        player?.play(safetyMessage(code, speedLimitKmh) ?: return) {}
     }
 
     private fun stopTracking() {
         tracking = false
-        locations.removeUpdates(listener)
+        guide?.stop()
         player?.close()
         player = null
     }
 
     override fun onDestroy() {
-        destroyed = true
         if (current === this) current = null
         stopTracking()
-        loader.shutdownNow()
         super.onDestroy()
     }
 

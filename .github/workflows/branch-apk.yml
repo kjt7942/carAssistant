@@ -1,6 +1,6 @@
-name: Build navi SDK test APK
+name: Build branch APK
 
-# 카카오모빌리티 길찾기 SDK 시험 앱(:knsdktest) 빌드. 릴리스를 건드리지 않고 산출물(artifact)로만 올린다.
+# main이 아닌 브랜치(kakao-navi-test)의 디버그 APK를 산출물(artifact)로만 올린다. latest 릴리스(자동 업데이트)는 건드리지 않는다.
 on:
   push:
     branches: [kakao-navi-test]
@@ -32,9 +32,9 @@ jobs:
           echo "KEYSTORE_PATH=$RUNNER_TEMP/carAssistant.jks" >> "$GITHUB_ENV"
 
       - name: Build test APK
-        run: gradle :knsdktest:assembleDebug -Pandroid.useAndroidX=true --no-daemon --stacktrace
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
-          name: knsdktest-apk
-          path: knsdktest/build/outputs/apk/debug/knsdktest-debug.apk
+          name: carAssistant-branch-apk
+          path: app/build/outputs/apk/debug/app-debug.apk

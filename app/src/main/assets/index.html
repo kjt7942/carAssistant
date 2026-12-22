@@ -600,7 +600,7 @@ html[data-dim="3"] .gd{opacity:.8}
         <button type="button" data-go="phMt"><b>정비 내역</b><small id="fnMt"></small></button>
         <button type="button" data-go="phMm"><b>메모</b><small id="fnMm"></small></button>
       </div>
-      <div class="op-r" id="safetyRow" hidden><div class="op-n">안전운전 알림<small id="safetyHint">진행 방향 단속카메라 음성 안내</small></div><div class="sg" id="safetyToggle"><button type="button" data-v="1">켜짐</button><button type="button" data-v="0">꺼짐</button></div></div>
+      <div class="op-r" id="safetyRow" hidden><div class="op-n">안전운전 알림<small id="safetyHint">방지턱·단속카메라 음성 안내</small></div><div class="sg" id="safetyToggle"><button type="button" data-v="1">켜짐</button><button type="button" data-v="0">꺼짐</button></div></div>
       <div class="fn-al" id="fnAl" hidden></div>
     </div>
 
@@ -2468,7 +2468,7 @@ html[data-dim="3"] .gd{opacity:.8}
   function safetyDraw(enabled,hasPermission){
     $('safetyRow').hidden=!(A&&A.setSafetyAlerts);
     sgMark('safetyToggle',enabled?'1':'0');
-    $('safetyHint').textContent=enabled&&!hasPermission?'정확한 위치 권한이 필요합니다':'진행 방향 단속카메라 음성 안내';
+    $('safetyHint').textContent=enabled&&!hasPermission?'정확한 위치 권한이 필요합니다':'방지턱·단속카메라 음성 안내';
   }
   window.onSafetyAlerts=function(state){safetyDraw(state.enabled,state.hasPermission)};
   function fnDraw(){

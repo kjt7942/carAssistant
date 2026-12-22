@@ -5,6 +5,14 @@ plugins {
 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.1")
+    // 카카오모빌리티 길찾기 SDK: 지도 없이 안전 운행 모드(방지턱·단속카메라 안내)만 쓴다.
+    implementation("com.kakaomobility.knsdk:knsdk_ui:1.12.8-hotfix06")
+    // SDK의 POM에 빠져 있는, SDK 내부 화면 코드가 요구하는 라이브러리
+    implementation("androidx.appcompat:appcompat:1.6.1")
+    implementation("androidx.constraintlayout:constraintlayout:2.1.4")
+    implementation("androidx.databinding:viewbinding:8.5.2")
+    implementation("androidx.recyclerview:recyclerview:1.3.2")
+    implementation("androidx.viewpager2:viewpager2:1.0.0")
 }
 
 // 앱(네이티브) 버전: 자바/코틀린, 매니페스트, gradle을 바꿀 때만 native-version.txt를 1 올립니다.
@@ -21,6 +29,7 @@ android {
         targetSdk = 34
         versionCode = nativeVersion
         versionName = "0.2.$nativeVersion"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     // 업데이트 설치에는 매번 같은 서명 키가 필요합니다. 키는 GitHub Actions 비밀값으로만 전달합니다.
