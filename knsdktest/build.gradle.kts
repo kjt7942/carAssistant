@@ -48,6 +48,9 @@ android {
 dependencies {
     implementation("com.kakaomobility.knsdk:knsdk_ui:1.12.8-hotfix06")
     implementation("androidx.appcompat:appcompat:1.6.1")
-    // KNNaviView가 ConstraintLayout을 쓰는데 SDK의 POM에는 빠져 있어 직접 넣는다.
+    // SDK의 POM에 빠져 있는 화면 라이브러리(KNNaviView가 쓴다)를 직접 넣는다.
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
+    implementation("androidx.databinding:viewbinding:8.5.2")
+    implementation("androidx.recyclerview:recyclerview:1.3.2")
+    implementation("androidx.viewpager2:viewpager2:1.0.0")
 }
