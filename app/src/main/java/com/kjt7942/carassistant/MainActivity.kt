@@ -1909,7 +1909,6 @@ class MainActivity : Activity() {
     private var liveTimeout: Runnable? = null
 
     private fun liveError(id: Int, reason: String) {
-        Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
         js("onNativeLive", JSONObject().put("session", id).put("type", "error").put("msg", reason))
     }
 
@@ -2615,6 +2614,11 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun liveStop(id: Int) {
             main.post { if (liveSession?.id == id) stopLive() }
+        }
+
+        @JavascriptInterface
+        fun liveMute(id: Int, on: Boolean) {
+            main.post { liveSession?.takeIf { it.id == id }?.muted = on }
         }
 
         @JavascriptInterface

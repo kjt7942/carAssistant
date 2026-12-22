@@ -59,6 +59,8 @@ internal class LiveSession(
     @Volatile private var closed = false
     @Volatile private var ready = false
     @Volatile private var speakingUntil = 0L
+    @Volatile private var outputLevel = 0.0
+    @Volatile var muted = false
     private var socket: WebSocket? = null
     private var startMessage: String? = null
     private var started = false
@@ -196,6 +198,12 @@ internal class LiveSession(
                 check(count > 0)
                 used += count
                 if (used == samples.size) {
+                    if (muted) samples.fill(0)
+                    // 화면의 음량 표시(초당 10번): 답변 중에는 답변 소리, 아니면 마이크 소리의 크기
+                    val speaking = SystemClock.elapsedRealtime() < speakingUntil
+                    val loudness = if (speaking) outputLevel else rms(samples)
+                    event(this, JSONObject().put("type", "level").put("speaking", speaking)
+                        .put("v", sqrt(loudness / 8000).coerceAtMost(1.0)))
                     if (SystemClock.elapsedRealtime() < speakingUntil + ECHO_TAIL_MS) {
                         val level = rms(samples)
                         if (level < BARGE_IN_RMS) samples.fill(0)
@@ -220,6 +228,12 @@ internal class LiveSession(
                 runCatching { input?.release() }
             }
         }
+    }
+
+    private fun rms(pcm: ByteArray, size: Int): Double {
+        val samples = ShortArray(size / 2)
+        ByteBuffer.wrap(pcm, 0, size).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples)
+        return if (samples.isEmpty()) 0.0 else rms(samples)
     }
 
     private fun rms(samples: ShortArray): Double {
@@ -249,6 +263,7 @@ internal class LiveSession(
                 joined
             }
             val size = frame.size and -2
+            outputLevel = rms(frame, size)
             var offset = 0
             while (offset < size) {
                 val count = synchronized(playbackLock) {

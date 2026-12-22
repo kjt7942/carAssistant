@@ -64,6 +64,8 @@ input.ak-in{font:inherit;font-size:max(16px,min(3.6vh,2.4vw));color:var(--fg);ba
 .sfn span{margin-top:2vh;padding:1.2vh 28px;border-radius:14px;background:var(--panel);color:var(--warn);font-size:min(9vh,5vw);font-weight:700;text-align:center;word-break:keep-all}
 .sfn.over{border-color:var(--bad)}
 .sfn.over span{background:var(--bad);color:#fff}
+/* 가로 화면은 위쪽 여백이 없어, 알림이 큰 시계를 가리지 않게 떠 있는 동안 줄인다 */
+.root.sfn-on[data-o=l] .scene{transform:scale(.8);transform-origin:50% 100%}
 @keyframes sfn{to{border-color:transparent}}
 @media (prefers-reduced-motion:reduce){.sfn{animation:none}}
 @media (orientation:portrait){
@@ -186,12 +188,52 @@ html[data-dim="3"] .clock,html[data-dim="3"] .ring{opacity:.82}
 .vbtn,.obtn{font:inherit;height:max(var(--tap),calc(var(--s)*80));min-height:0;padding:0;border-radius:calc(var(--s)*14);border:1px solid;display:flex;align-items:center;justify-content:center;gap:calc(var(--s)*16);font-size:max(15px,calc(var(--s)*24));font-weight:500;background:var(--panel);border-color:#1f2a33;color:#6c8f99}
 .vbtn{flex:1;min-width:0}
 #bLive{flex:0 0 24%;color:var(--accent);border-color:var(--accent);font-weight:700}
-#livePanel{z-index:6}
-#livePanel #bLive{flex:none;padding:0 20px}
-#liveLog{display:flex;flex-direction:column;gap:8px;min-height:20vh;max-height:55vh;overflow:auto}
-.live-msg{align-self:flex-start;max-width:90%;padding:8px 12px;border-radius:12px;background:var(--panel);color:var(--fg);font-size:clamp(16px,3.6vh,24px);line-height:1.4;overflow-wrap:anywhere;white-space:pre-wrap}
-.live-msg[data-user]{align-self:flex-end;background:var(--line)}
-.live-msg b{display:block;font-size:.75em;color:var(--accent)}
+/* 라이브 대화: 왼쪽(세로 화면은 위)에 상태, 오른쪽에 대화. 원의 크기는 실제 음량을 따른다 */
+#livePanel{--lc:var(--accent);--lv:0}
+#livePanel.ov.ov{z-index:6;display:grid;grid-template:minmax(0,1fr) auto/minmax(0,38%) minmax(0,1fr);gap:2.4vh 3vw;padding:4vh 4vw;align-items:stretch;overflow:hidden;background:radial-gradient(circle at 20% 40%,#0a1a22 0,var(--bg) 60%)}
+#livePanel[data-st=think],#livePanel[data-st=work]{--lc:var(--warn)}
+#livePanel[data-st=speak]{--lc:var(--good)}
+#livePanel[data-st=error]{--lc:var(--bad)}
+#livePanel[data-st=connect],#livePanel[data-st=mute]{--lc:var(--fg-dim)}
+/* 큰 시계·전체 화면 등 바탕이 검은 테마에서는 라이브 화면도 같은 바탕을 쓴다 */
+.root:not([data-theme=b])~#livePanel.ov.ov{background:var(--bg)}
+.lv-side{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;min-width:0}
+.lv-orb{position:relative;flex:none;width:min(30vh,24vw);height:min(30vh,24vw);margin:min(5vh,4vw);color:var(--lc)}
+.lv-orb i,.lv-orb b{position:absolute;inset:0;border-radius:50%;background:currentColor;transition:transform .12s linear}
+.lv-orb i{opacity:.1;transform:scale(calc(1 + var(--lv)*.42))}
+.lv-orb i+i{opacity:.16;transform:scale(calc(.86 + var(--lv)*.3))}
+.lv-orb b{inset:16%;background:var(--panel);border:3px solid currentColor;box-sizing:border-box;display:flex;align-items:center;justify-content:center}
+.lv-orb svg{width:46%;height:46%}
+.lv-orb .off,#livePanel[data-st=mute] .lv-orb .on{display:none}
+#livePanel[data-st=mute] .lv-orb .off{display:block}
+#livePanel[data-st=connect] .lv-orb i,#livePanel[data-st=think] .lv-orb i,#livePanel[data-st=work] .lv-orb i{animation:lvp 1.1s ease-in-out infinite alternate}
+@keyframes lvp{to{transform:scale(1.18)}}
+#liveState{color:var(--lc);font-size:clamp(24px,min(6.4vh,4vw),46px);font-weight:700;line-height:1.25}
+#liveHint{color:var(--fg-dim);font-size:clamp(16px,min(3.6vh,2.3vw),26px);line-height:1.4;margin-top:1vh;word-break:keep-all;overflow-wrap:anywhere}
+#liveLog{display:flex;flex-direction:column;gap:1.6vh;overflow-y:auto;min-height:0;padding:1vh 0}
+#liveLog>:first-child{margin-top:auto}
+.live-msg{flex:none;align-self:flex-start;max-width:92%;box-sizing:border-box;padding:1.5vh 20px;border-radius:4px 20px 20px 20px;background:var(--panel);border:1px solid var(--line);color:var(--fg);font-size:clamp(19px,min(4.6vh,3vw),34px);line-height:1.45;word-break:keep-all;overflow-wrap:anywhere;white-space:pre-wrap;opacity:.55}
+.live-msg[data-user]{align-self:flex-end;border-radius:20px 4px 20px 20px;background:rgba(116,182,198,.14);border-color:transparent}
+.live-msg.now,.live-msg:last-child{opacity:1}
+.live-act{flex:none;align-self:center;padding:.6vh 18px;border-radius:999px;background:rgba(199,154,78,.14);color:var(--warn);font-size:clamp(15px,3vh,22px)}
+.live-tip{flex:none;margin:auto;text-align:center;color:var(--fg-dim);font-size:clamp(18px,min(4vh,2.6vw),30px);line-height:1.9}
+.live-tip b{color:var(--fg);font-weight:500}
+.lv-btns{grid-column:1/-1;display:flex;gap:16px}
+.lv-btns button{flex:1;min-width:0;min-height:max(64px,12vh);font-size:clamp(19px,min(4vh,2.8vw),30px);background:var(--panel);color:var(--fg)}
+.lv-btns button[aria-pressed=true]{border-color:var(--warn);color:var(--warn)}
+.lv-btns .end{background:rgba(217,119,108,.16);border-color:rgba(217,119,108,.5);color:var(--bad);font-weight:700}
+#livePanel[data-st=error] .end{background:var(--panel);border-color:var(--line);color:var(--fg)}
+.lv-btns .go{background:var(--accent);border-color:var(--accent);color:#031318;font-weight:700}
+@media (orientation:portrait){
+  #livePanel.ov.ov{grid-template:auto minmax(0,1fr) auto/minmax(0,1fr);background:radial-gradient(circle at 50% 16%,#0a1a22 0,var(--bg) 50%);padding:3vh 5vw}
+  .lv-orb{width:min(19vh,42vw);height:min(19vh,42vw)}
+  #liveState{font-size:clamp(24px,7vw,46px)}
+  #liveHint{font-size:clamp(16px,4.2vw,26px)}
+  .live-msg{font-size:clamp(18px,4.9vw,34px)}
+  .live-tip{font-size:clamp(17px,4.6vw,30px)}
+  .lv-btns button{min-height:max(60px,8vh);font-size:clamp(18px,4.6vw,30px)}
+}
+@media (prefers-reduced-motion:reduce){.lv-orb i{animation:none!important;transition:none}}
 .obtn{flex:none;width:max(var(--tap),calc(var(--s)*110));min-width:0}
 .vbtn:active,.obtn:active{background:var(--line)}
 .vbtn svg{width:max(24px,calc(var(--s)*40));height:max(24px,calc(var(--s)*40));flex:none}
@@ -516,11 +558,17 @@ html[data-dim="3"] .gd{opacity:.8}
 <div class="sfn" id="sfn" hidden><span></span></div>
 <div class="upd" id="upd" hidden><span id="updTxt"></span><button id="updBtn" type="button" hidden>지금 설치</button></div>
 
-<div class="ov" id="livePanel" role="dialog" aria-labelledby="liveState" hidden>
-  <div class="ov-in">
-    <div class="ov-state" id="liveState" role="status"></div>
-    <div id="liveLog" role="log" aria-label="라이브 대화 기록"></div>
-    <div class="btns" id="liveControls"></div>
+<div class="ov" id="livePanel" role="dialog" aria-modal="true" aria-label="라이브 대화" hidden>
+  <div class="lv-side">
+    <div class="lv-orb" aria-hidden="true"><i></i><i></i><b><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5M8.5 21.5h7"/><path class="off" d="M3.5 3.5l17 17"/></svg></b></div>
+    <div id="liveState" role="status"></div>
+    <div id="liveHint"></div>
+  </div>
+  <div id="liveLog" role="log" aria-label="라이브 대화 기록"></div>
+  <div class="lv-btns">
+    <button id="liveMute" type="button" aria-pressed="false">마이크 끄기</button>
+    <button id="liveRetry" class="go" type="button" hidden>다시 시도</button>
+    <button id="liveEnd" class="end" type="button">대화 종료</button>
   </div>
 </div>
 
@@ -1003,6 +1051,7 @@ html[data-dim="3"] .gd{opacity:.8}
   /* ---------- 음성 명령 ---------- */
   var ovTimer=null;
   function ovShow(state,text,resp){
+    if(!liveId&&!$('livePanel').hidden)closeLive(); /* 라이브 오류 화면이 음성 명령 화면을 가리지 않게 */
     $('ov').hidden=false;$('ovState').textContent=state||'';$('ovText').textContent=text||'';$('ovResp').textContent=resp||'';
   }
   var retPending=false,retSkip=false,silentOk=false; /* silentOk: 앱 실행·라디오 조작 성공 시 안내 음성 없이 화면으로만 알린다 (라디오 소리와 겹치지 않게) */
@@ -1462,69 +1511,139 @@ html[data-dim="3"] .gd{opacity:.8}
     return '명령 목록:\n'+AI_CMDS.join('\n')+aiLists()+'\n참고 정보: '+aiContext();
   }
   var liveId=0,liveSeq=0,liveBubbles={};
+  var liveMuted=false,liveDone=true,liveSpeaking=false,liveT=0;
+  var LIVE_ST={
+    connect:['연결하는 중','잠시만 기다려 주세요'],
+    listen:['듣고 있어요','편하게 말씀하세요'],
+    think:['생각하는 중','곧 대답할게요'],
+    work:['실행하는 중',''],
+    speak:['말하는 중','끼어들려면 크게 말씀하세요'],
+    mute:['마이크 꺼짐','다시 말하려면 마이크를 켜세요'],
+    error:['라이브가 멈췄어요','']
+  };
   function isLiveCommand(raw){return /^라이브\s*(모드|시작)[.!?\s]*$/.test(raw.trim())}
+  function liveShow(st,hint){
+    clearTimeout(liveT);
+    if(st==='listen'&&liveMuted)st='mute';
+    var p=$('livePanel');
+    if(p.getAttribute('data-st')!==st){p.setAttribute('data-st',st);p.style.setProperty('--lv',0)}
+    if($('liveState').textContent!==LIVE_ST[st][0])$('liveState').textContent=LIVE_ST[st][0];
+    $('liveHint').textContent=hint||LIVE_ST[st][1];
+    $('liveMute').hidden=st==='error';$('liveMute').disabled=st==='connect'||!A.liveMute;
+    $('liveRetry').hidden=st!=='error';
+    $('liveEnd').textContent=st==='error'?'닫기':'대화 종료';
+    /* 답이 끝내 오지 않으면 듣는 상태로 되돌린다 (헤르메스에게 묻는 데 20초쯤 걸린다) */
+    if(st==='think')liveT=setTimeout(function(){liveShow('listen')},45000);
+  }
+  function liveMuteSet(on){
+    liveMuted=on;
+    var b=$('liveMute');b.setAttribute('aria-pressed',on?'true':'false');b.textContent=on?'마이크 켜기':'마이크 끄기';
+  }
   function startLive(){
     if(liveId)return;
     var system=aiCommandContext();
     ovClosed=true;retPending=false;ovHide();
     clearTimeout(graceTm);carry='';carryN=0;aiPending=0;memoMode=false;
     pendClear();
-    liveId=++liveSeq;liveBubbles={};$('liveLog').textContent='';
-    $('liveState').textContent='라이브 연결 중…';
+    liveId=++liveSeq;liveBubbles={};liveDone=true;liveSpeaking=false;
+    $('liveLog').innerHTML='<div class="live-tip">이렇게 말해 보세요<br><b>“오늘 비 와?”</b><br><b>“라디오 켜 줘”</b><br><b>“오늘 일정 알려 줘”</b></div>';
+    liveMuteSet(false);liveShow('connect');
     $('livePanel').hidden=false;
-    $('liveControls').appendChild($('bLive')).textContent='라이브 종료';
     A.liveStart(liveId,system);
   }
   function closeLive(){
+    clearTimeout(liveT);
     liveId=0;liveBubbles={};$('livePanel').hidden=true;
-    var voice=$('bVoice');
-    voice.parentNode.insertBefore($('bLive'),voice).textContent='라이브';
   }
-  function toggleLive(){
-    if(!liveId){startLive();return}
-    A.liveStop(liveId);
+  /* 연결 중·대화 중이면 끝내고, 오류 화면이면 닫는다 */
+  function endLive(){
+    if(liveId)A.liveStop(liveId);
     closeLive();
   }
-  function liveTranscript(type,text){
-    if(!text)return;
-    var log=$('liveLog'),bubble=liveBubbles[type];
-    if(!bubble){
-      var row=document.createElement('div'),name=document.createElement('b');
-      row.className='live-msg';
-      if(type==='in_text')row.setAttribute('data-user','');
-      name.textContent=type==='in_text'?'사용자':'비서';
-      bubble=document.createElement('span');row.appendChild(name);row.appendChild(bubble);
-      log.appendChild(row);liveBubbles[type]=bubble;
-      if(log.children.length>80)log.removeChild(log.firstElementChild);
-    }
-    bubble.textContent+=text;
+  /* 이유를 읽고 바로 다시 시도할 수 있게 화면을 남긴다. 운전 중 그대로 두면 20초 뒤 닫힌다 */
+  function liveFail(msg){
+    liveId=0;liveBubbles={};
+    liveShow('error',msg||'라이브 서버에서 오류가 발생했습니다.');
+    var tip=$('liveLog').querySelector('.live-tip');if(tip)tip.remove();
+    liveT=setTimeout(closeLive,20000);
+  }
+  function liveAdd(el){
+    var log=$('liveLog'),tip=log.querySelector('.live-tip');
+    if(tip)tip.remove();
+    log.appendChild(el);
+    if(log.children.length>80)log.removeChild(log.firstElementChild);
     log.scrollTop=log.scrollHeight;
   }
+  function liveTranscript(type,text){
+    var bubble=liveBubbles[type];
+    if(!bubble)text=String(text||'').replace(/^\s+/,'');
+    if(!text)return;
+    if(!bubble){
+      bubble=document.createElement('div');bubble.className='live-msg now';
+      if(type==='in_text')bubble.setAttribute('data-user','');
+      bubble.setAttribute('aria-label',type==='in_text'?'나':'비서');
+      liveBubbles[type]=bubble;liveAdd(bubble);
+    }
+    bubble.textContent+=text;
+    $('liveLog').scrollTop=$('liveLog').scrollHeight;
+  }
+  function liveTurnEnd(){
+    [].forEach.call($('liveLog').querySelectorAll('.now'),function(e){e.classList.remove('now')});
+    liveBubbles={};liveDone=true;
+  }
   function liveTool(e){
+    var cmd=String(e.cmd||'').trim(),act=document.createElement('div');
+    act.className='live-act';act.textContent='실행 · '+cmd;liveAdd(act);
+    liveDone=false;liveShow('work',cmd);
     function reply(result){
-      if(e.session===liveId)A.liveToolResult(e.session,e.id,result);
+      if(e.session!==liveId)return;
+      A.liveToolResult(e.session,e.id,result);
+      if(!liveSpeaking)liveShow('think');
     }
     try{
-      var run=aiRun(String(e.cmd||'').trim());
+      var run=aiRun(cmd);
       if(run&&run.routine){
         runRoutine(run.routine,reply,function(){return e.session===liveId});
       }else reply(run&&run.text?run.text:'이 앱에서 실행할 수 없는 명령입니다.');
     }catch(err){reply('명령을 실행하는 중 오류가 발생했습니다.')}
   }
+  /* 1초에 10번 온다. 말하기의 시작과 끝은 답변 글이 아니라 실제 재생을 따른다 */
+  function liveLevel(e){
+    if(e.speaking!==liveSpeaking){
+      liveSpeaking=e.speaking;
+      liveShow(liveSpeaking?'speak':liveDone?'listen':'think');
+    }
+    var st=$('livePanel').getAttribute('data-st');
+    if(st==='listen'||st==='speak')$('livePanel').style.setProperty('--lv',Number(e.v).toFixed(2));
+  }
   window.onNativeLive=function(e){
     if(e.session!==liveId)return;
     switch(e.type){
-      case 'ready':$('liveState').textContent='라이브 대화 중';break;
-      case 'in_text':case 'out_text':liveTranscript(e.type,e.text);break;
-      case 'turn_complete':liveBubbles={};break;
-      case 'interrupted':delete liveBubbles.out_text;break;
+      case 'ready':liveShow('listen');break;
+      case 'level':liveLevel(e);break;
+      case 'in_text':
+        liveTranscript(e.type,e.text);liveDone=false;
+        /* 말이 1초 멈추면 답을 준비하는 것으로 본다 */
+        if(!liveSpeaking){liveShow('listen');liveT=setTimeout(function(){liveShow('think')},1000)}
+        break;
+      case 'out_text':liveTranscript(e.type,e.text);break;
+      case 'turn_complete':liveTurnEnd();if(!liveSpeaking)liveShow('listen');break;
+      case 'interrupted':delete liveBubbles.out_text;liveSpeaking=false;liveShow('listen');break;
       case 'tool':liveTool(e);break;
-      case 'end':case 'error':closeLive();break;
+      case 'end':closeLive();break;
+      case 'error':liveFail(e.msg);break;
     }
   };
   if(A&&typeof A.liveStart==='function'){
     $('bLive').hidden=false;
-    $('bLive').addEventListener('click',toggleLive);
+    $('bLive').addEventListener('click',startLive);
+    $('liveEnd').addEventListener('click',endLive);
+    $('liveRetry').addEventListener('click',startLive);
+    $('liveMute').addEventListener('click',function(){
+      liveMuteSet(!liveMuted);A.liveMute(liveId,liveMuted);
+      var st=$('livePanel').getAttribute('data-st');
+      if(st==='listen'||st==='mute')liveShow('listen');
+    });
   }
   function aiAsk(text){
     if(!A||typeof A.ask!=='function'||!A.hasApiKey){return '이 기능은 앱을 최신 버전으로 업데이트한 뒤에 쓸 수 있습니다.'}
@@ -1825,7 +1944,7 @@ html[data-dim="3"] .gd{opacity:.8}
   var voiceT=0;
   /* 전화 종료 버튼 = 뒤로 가기. 열린 화면을 하나 닫고, 아무것도 없으면 비서 앱을 닫아 이전 앱으로 돌아간다 */
   window.onEndKey=function(){
-    if(liveId){toggleLive();return}
+    if(!$('livePanel').hidden){endLive();return}
     var ids=['ov','pf','dg','kk','md','ak','ap','cl','ph','op'];
     for(var i=0;i<ids.length;i++){
       var el=$(ids[i]);
@@ -2481,9 +2600,9 @@ html[data-dim="3"] .gd{opacity:.8}
   var sfnT=0;
   window.onSafetyNotice=function(n){
     var e=$('sfn');
-    e.firstChild.textContent=(n.speeding?'감속 · ':'')+n.title+(n.meters>=10?' · '+Math.round(n.meters/10)*10+'m':'');
-    e.classList.toggle('over',!!n.speeding);e.hidden=false;
-    clearTimeout(sfnT);sfnT=setTimeout(function(){e.hidden=true},4000);
+    e.firstChild.textContent=(n.speeding?'감속 · ':'')+n.title.replace(' 지점','')+(n.meters>=10?' · '+Math.round(n.meters/10)*10+'m':'');
+    e.classList.toggle('over',!!n.speeding);e.hidden=false;root.classList.add('sfn-on');
+    clearTimeout(sfnT);sfnT=setTimeout(function(){e.hidden=true;root.classList.remove('sfn-on')},4000);
   };
   window.onSafetyAlerts=function(state){safetyDraw(state.enabled,state.hasPermission)};
   function fnDraw(){
