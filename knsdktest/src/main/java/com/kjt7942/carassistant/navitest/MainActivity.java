@@ -40,7 +40,6 @@ import com.kakaomobility.knsdk.guidance.knguidance.safetyguide.objects.KNSafety_
 import com.kakaomobility.knsdk.guidance.knguidance.voiceguide.KNGuide_Voice;
 import com.kakaomobility.knsdk.trip.kntrip.KNTrip;
 import com.kakaomobility.knsdk.trip.kntrip.knroute.KNRoute;
-import com.kakaomobility.knsdk.ui.view.KNNaviView;
 
 import java.util.HashSet;
 import java.util.List;
@@ -61,7 +60,6 @@ public class MainActivity extends AppCompatActivity implements
     // 카카오 콘솔 > 카어시스턴트 > 플랫폼 키 > 네이티브 앱 키 "navitest" (패키지 com.kjt7942.carassistant.navitest)
     private static final String APP_KEY = "5a82689bd8d52d191e3df03c222dfa35";
 
-    private KNNaviView naviView;
     private TextView logView;
     private ScrollView logScroll;
     private final StringBuilder logText = new StringBuilder();
@@ -72,17 +70,14 @@ public class MainActivity extends AppCompatActivity implements
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         FrameLayout root = new FrameLayout(this);
-        naviView = new KNNaviView(this);
-        root.addView(naviView, new FrameLayout.LayoutParams(-1, -1));
-
         logView = new TextView(this);
         logView.setTextColor(Color.WHITE);
         logView.setTextSize(13);
-        logView.setBackgroundColor(0xCC000000);
+        logView.setBackgroundColor(0xFF000000);
         logView.setPadding(16, 8, 16, 8);
         logScroll = new ScrollView(this);
         logScroll.addView(logView);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, 360, Gravity.BOTTOM);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -1, Gravity.TOP);
         root.addView(logScroll, lp);
         setContentView(root);
 
@@ -133,21 +128,18 @@ public class MainActivity extends AppCompatActivity implements
         g.setSafetyGuideDelegate(this);
         g.setVoiceGuideDelegate(this);
         g.setCitsGuideDelegate(this);
-        // 경로(trip)를 주지 않으면 안전 운행 모드로 시작한다.
-        naviView.initWithGuidance(g, null, KNRoutePriority.KNRoutePriority_Recommand,
-                KNRouteAvoidOption.KNRouteAvoidOption_None.getValue());
+        // 경로 없이, 지도 화면 없이 안전 운행 모드만 시작한다.
+        g.startWithoutTrip();
     }
 
     // ---- 안전 정보: 이번 시험의 핵심 ----
     @Override
     public void guidanceDidUpdateSafetyGuide(KNGuidance guidance, KNGuide_Safety safetyGuide) {
-        naviView.guidanceDidUpdateSafetyGuide(guidance, safetyGuide);
         if (safetyGuide != null) report("안내", safetyGuide.getSafetiesOnGuide());
     }
 
     @Override
     public void guidanceDidUpdateAroundSafeties(KNGuidance guidance, List<? extends KNSafety> safeties) {
-        naviView.guidanceDidUpdateAroundSafeties(guidance, safeties);
         report("주변", safeties);
     }
 
@@ -174,69 +166,68 @@ public class MainActivity extends AppCompatActivity implements
     // ---- 나머지 델리게이트는 화면(KNNaviView)에 그대로 넘긴다 ----
     @Override
     public void guidanceDidUpdateLocation(KNGuidance guidance, KNGuide_Location locationGuide) {
-        naviView.guidanceDidUpdateLocation(guidance, locationGuide);
         if (locationGuide != null) myLoc = locationGuide.getLocation();
     }
 
     @Override
-    public void guidanceGuideStarted(KNGuidance guidance) { naviView.guidanceGuideStarted(guidance); }
+    public void guidanceGuideStarted(KNGuidance guidance) { }
 
     @Override
-    public void guidanceCheckingRouteChange(KNGuidance guidance) { naviView.guidanceCheckingRouteChange(guidance); }
+    public void guidanceCheckingRouteChange(KNGuidance guidance) { }
 
     @Override
-    public void guidanceRouteUnchanged(KNGuidance guidance) { naviView.guidanceRouteUnchanged(guidance); }
+    public void guidanceRouteUnchanged(KNGuidance guidance) { }
 
     @Override
     public void guidanceRouteUnchangedWithError(KNGuidance guidance, KNError error) {
-        naviView.guidanceRouteUnchangedWithError(guidance, error);
     }
 
     @Override
-    public void guidanceOutOfRoute(KNGuidance guidance) { naviView.guidanceOutOfRoute(guidance); }
+    public void guidanceOutOfRoute(KNGuidance guidance) { }
 
     @Override
     public void guidanceRouteChanged(KNGuidance guidance, KNRoute fromRoute, KNLocation fromLocation,
                                      KNRoute toRoute, KNLocation toLocation, KNGuideRouteChangeReason reason) {
-        naviView.guidanceRouteChanged(guidance);
     }
 
     @Override
-    public void guidanceGuideEnded(KNGuidance guidance) { naviView.guidanceGuideEnded(guidance, false); }
+    public void guidanceGuideEnded(KNGuidance guidance) { }
 
     @Override
     public void guidanceDidUpdateRoutes(KNGuidance guidance, List<KNRoute> routes, KNMultiRouteInfo multiRouteInfo) {
-        naviView.guidanceDidUpdateRoutes(guidance, routes, multiRouteInfo);
     }
 
     @Override
     public void guidanceDidUpdateIndoorRoute(KNGuidance guidance, KNRoute route) {
-        naviView.guidanceDidUpdateIndoorRoute(guidance, route);
     }
 
     @Override
     public void guidanceDidUpdateRouteGuide(KNGuidance guidance, KNGuide_Route routeGuide) {
-        naviView.guidanceDidUpdateRouteGuide(guidance, routeGuide);
     }
 
     @Override
     public boolean shouldPlayVoiceGuide(KNGuidance guidance, KNGuide_Voice voiceGuide, List<byte[]> newData) {
-        return naviView.shouldPlayVoiceGuide(guidance, voiceGuide, newData);
+        logVoice("재생요청", voiceGuide, newData == null ? -1 : newData.size());
+        return true; // 시험: SDK 음원을 그대로 재생해 보는 중
     }
 
     @Override
     public void willPlayVoiceGuide(KNGuidance guidance, KNGuide_Voice voiceGuide) {
-        naviView.willPlayVoiceGuide(guidance, voiceGuide);
+        logVoice("재생시작", voiceGuide, -1);
     }
 
     @Override
     public void didFinishPlayVoiceGuide(KNGuidance guidance, KNGuide_Voice voiceGuide) {
-        naviView.didFinishPlayVoiceGuide(guidance, voiceGuide);
+        logVoice("재생끝", voiceGuide, -1);
     }
 
     @Override
     public void didUpdateCitsGuide(KNGuidance guidance, KNGuide_Cits citsGuide) {
-        naviView.didUpdateCitsGuide(guidance, citsGuide);
+    }
+
+    private void logVoice(String what, KNGuide_Voice v, int n) {
+        String obj = v.getGuideObj() instanceof KNSafety ? ((KNSafety) v.getGuideObj()).getCode().name() : String.valueOf(v.getGuideObj());
+        log("[음성 " + what + "] " + v.getVoiceCode().name() + " " + v.getVoiceDist().name() + " 대상=" + obj + (n >= 0 ? " 음원수=" + n : ""));
     }
 
     private void log(String m) {
