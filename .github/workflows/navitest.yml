@@ -1,0 +1,40 @@
+name: Build navi SDK test APK
+
+# 카카오모빌리티 길찾기 SDK 시험 앱(:knsdktest) 빌드. 릴리스를 건드리지 않고 산출물(artifact)로만 올린다.
+on:
+  push:
+    branches: [kakao-navi-test]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: carassistant
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      # 카카오 콘솔에 등록한 키 해시가 릴리스 키 기준이라, 같은 키로 서명해야 SDK 인증이 된다.
+      - name: Prepare signing key
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/carAssistant.jks"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/carAssistant.jks" >> "$GITHUB_ENV"
+
+      - name: Build test APK
+        run: gradle :knsdktest:assembleDebug -Pandroid.useAndroidX=true --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: knsdktest-apk
+          path: knsdktest/build/outputs/apk/debug/knsdktest-debug.apk

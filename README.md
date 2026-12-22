@@ -81,3 +81,12 @@ v64는 앱을 막 켰을 때 첫 음성이 실패하고 1분 동안 기기 음�
 - 네이티브 코드/매니페스트/gradle을 바꿀 때만 `native-version.txt`를 1 올립니다.
 - 업데이트 설치에는 항상 같은 서명 키가 필요합니다. 저장소 Secrets에 `KEYSTORE_B64`, `KEYSTORE_PASSWORD`를 등록하세요. 없으면 APK 업데이트는 알리지 않고 화면 업데이트만 나갑니다.
 - 처음 한 번은 기존 앱을 삭제하고 새 서명 키로 빌드된 APK를 설치해야 합니다. 설치 후 '출처를 알 수 없는 앱 설치'를 허용해 주세요.
+
+## 카카오모빌리티 길찾기 SDK 시험 (브랜치 `kakao-navi-test`)
+
+- **기획 (2026-12-23)** 카카오내비 SDK로 방지턱·카메라 안내를 받을 수 있는지 확인. 카카오 디벨로퍼스의 "카카오내비 SDK"는 카카오내비 앱 실행·목적지 공유만 하고, 안전 정보는 카카오모빌리티의 **길찾기 SDK(인앱)** 의 "안전 운행 모드"(목적지 없이 주변 안전 정보 수신)에 있다. 일 10만 건까지 무료.
+- **구성** 본 앱(`:app`)과 별도 모듈 `:knsdktest`(패키지 `com.kjt7942.carassistant.navitest`)에 `knsdk_ui:1.12.8-hotfix06`을 넣었다. 안전 정보 콜백(`guidanceDidUpdateSafetyGuide`, `guidanceDidUpdateAroundSafeties`)에서 받은 코드·제한속도·좌표를 화면 아래와 logcat(`NAVITEST`)에 적는다. SDK 코드에 `KNSafetyCode_Hump`(방지턱)가 있어 실제로 오는지가 확인 대상.
+- **카카오 콘솔** 앱 "카어시스턴트"(ID 1706770)에 네이티브 앱 키를 두 개 두었다: 본 앱 패키지용 기본 키, 시험 앱 패키지용 `navitest`. 키 해시는 릴리스 APK 서명 인증서에서 얻은 값을 둘 다 등록했다.
+- **빌드** `.github/workflows/navitest.yml`이 이 브랜치 푸시 때만 시험 APK를 만들어 Actions 산출물(artifact)로 올린다. `latest` 릴리스(자동 업데이트)는 건드리지 않는다. SDK가 AndroidX를 요구해 시험 빌드에만 `-Pandroid.useAndroidX=true`를 넘긴다(본 앱 설정은 그대로).
+- **트러블슈팅** SDK의 POM에 `constraintlayout`이 빠져 리소스 링크가 실패해 직접 의존성을 추가했다. 로컬에서 `:knsdktest:assembleDebug` 성공(APK 약 62 MB, 두 ABI 포함 디버그 빌드).
+- **미확인** 실제 헤드유닛에서 안전 정보(특히 방지턱)가 오는지, 백그라운드 음성 안내 가능 여부, Play 서비스 없는 환경 동작은 확인 못 함.
