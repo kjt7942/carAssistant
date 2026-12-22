@@ -3,6 +3,7 @@ package com.kjt7942.carassistant;
 import android.app.Application;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 
 import com.kakaomobility.knsdk.KNLanguageType;
 import com.kakaomobility.knsdk.KNRoutePriority;
@@ -82,7 +83,8 @@ public final class SafetyGuideBridge implements
     private void initialize() {
         initializing = true;
         if (!installed) {
-            KNSDK.INSTANCE.install(app, app.getFilesDir() + "/knsdk");
+            Log.i("SafetyGuide", "SDK 설치·초기화 시작");
+        KNSDK.INSTANCE.install(app, app.getFilesDir() + "/knsdk");
             installed = true;
         }
         KNSDK.INSTANCE.setDelegate(new KNSDKDelegate() {
@@ -96,7 +98,11 @@ public final class SafetyGuideBridge implements
                 KNLanguageType.KNLanguageType_KOREAN, (KNError err) -> {
                     main.post(() -> {
                         initializing = false;
-                        if (err != null) return; // 다음 켜기 때 다시 시도한다
+                        if (err != null) { // 다음 켜기 때 다시 시도한다
+                            Log.w("SafetyGuide", "SDK 초기화 실패: " + err.getCode() + " " + err.getMsg());
+                            return;
+                        }
+                        Log.i("SafetyGuide", "SDK 초기화 성공");
                         ready = true;
                         begin();
                     });
@@ -123,6 +129,7 @@ public final class SafetyGuideBridge implements
             KNSafety s = (KNSafety) target;
             if (spoken.size() > SPOKEN_LIMIT) spoken.clear();
             if (spoken.add(s.getSafetyId())) {
+                Log.i("SafetyGuide", "안내 " + s.getCode().name());
                 listener.onSafety(s.getCode().name(), s instanceof KNSafety_Camera ? ((KNSafety_Camera) s).getSpeedLimit() : 0);
             }
         }
