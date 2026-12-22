@@ -9,6 +9,8 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Process
+import android.os.SystemClock
+import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -24,6 +26,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import kotlin.math.sqrt
 
 /** WebSocket 콜백을 막지 않고 마이크 입력과 답변 재생을 각각 처리한다. */
 internal class LiveSession(
@@ -35,6 +38,11 @@ internal class LiveSession(
         private const val OUTPUT_RATE = 24000
         private const val FRAME_BYTES = 3200
         private const val PCM = AudioFormat.ENCODING_PCM_16BIT
+        // 답변 음성이 나가는 동안(과 직후)은 스피커 소리가 마이크로 다시 들어와 서버가 사용자의 끼어들기로 오인한다.
+        // 이때는 마이크 입력을 무음으로 대체하고, 이 크기(RMS)보다 큰 소리로 말할 때만 끼어들 수 있게 한다.
+        // 폰·차량 스피커에서 에코가 이 값을 넘으면 올리고, 끼어들기가 안 먹으면 내린다.
+        private const val ECHO_TAIL_MS = 500L
+        private const val BARGE_IN_RMS = 8000.0
         val attributes: AudioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -50,6 +58,7 @@ internal class LiveSession(
 
     @Volatile private var closed = false
     @Volatile private var ready = false
+    @Volatile private var speakingUntil = 0L
     private var socket: WebSocket? = null
     private var startMessage: String? = null
     private var started = false
@@ -104,6 +113,8 @@ internal class LiveSession(
         if (!ready || closed || bytes.size == 0) return
         synchronized(playbackLock) {
             val generation = playbackGeneration
+            // 24 kHz 16비트 모노: 48바이트가 1ms. 서버가 실시간보다 빨리 보내므로 끝나는 시각을 이어서 늘린다.
+            speakingUntil = maxOf(SystemClock.elapsedRealtime(), speakingUntil) + bytes.size / 48
             try {
                 playback.execute { play(bytes, generation) }
             } catch (_: RejectedExecutionException) {
@@ -185,6 +196,11 @@ internal class LiveSession(
                 check(count > 0)
                 used += count
                 if (used == samples.size) {
+                    if (SystemClock.elapsedRealtime() < speakingUntil + ECHO_TAIL_MS) {
+                        val level = rms(samples)
+                        if (level < BARGE_IN_RMS) samples.fill(0)
+                        Log.d("LiveGate", "답변 중 마이크 RMS=${level.toInt()}")
+                    }
                     pcm.asShortBuffer().put(samples)
                     if (webSocket.queueSize() >= FRAME_BYTES * 10L || !webSocket.send(pcm.array().toByteString())) {
                         fail("마이크 음성을 서버에 보내지 못했습니다.")
@@ -206,9 +222,16 @@ internal class LiveSession(
         }
     }
 
+    private fun rms(samples: ShortArray): Double {
+        var sum = 0.0
+        for (s in samples) sum += s.toDouble() * s
+        return sqrt(sum / samples.size)
+    }
+
     private fun flushPlayback() {
         synchronized(playbackLock) {
             playbackGeneration++
+            speakingUntil = 0
             playback.queue.clear()
             tail = null
             runCatching { track?.pause() }
