@@ -34,8 +34,7 @@ class KeepAliveService : Service() {
     private var destroyed = false
     private var tracking = false
     private var player: SafetyAlertPlayer? = null
-    private val announced = mutableSetOf<Int>()
-    private val warned = mutableSetOf<Int>()
+    private val alertHistory = SafetyAlertHistory()
     private val listener = object : LocationListener {
         override fun onLocationChanged(location: Location) = considerAlert(location)
         override fun onProviderEnabled(provider: String) = Unit
@@ -126,16 +125,16 @@ class KeepAliveService : Service() {
     private fun considerAlert(location: Location) {
         if (!tracking || points.isEmpty()) return
         val age = SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos
-        if (age !in 0L..4_000_000_000L || !location.hasAccuracy() || location.accuracy > 30 ||
-            !location.hasSpeed() || !location.hasBearing() ||
+        if (age !in 0L..4_000_000_000L || !location.hasAccuracy() || location.accuracy > 30) return
+        alertHistory.updatePosition(location.latitude, location.longitude)
+        if (!location.hasSpeed() || !location.hasBearing() ||
             (location.hasBearingAccuracy() && location.bearingAccuracyDegrees > 30)
         ) return
         val fix = DrivingFix(location.latitude, location.longitude, location.bearing.toDouble(), location.speed.toDouble())
-        val alert = nextSafetyAlert(fix, points, announced, warned) ?: return
+        val alert = alertHistory.nextAlert(fix, points) ?: return
         if (assistantAudioBusy?.invoke() == true) return
         player?.play(alert.message()) {
-            if (alert.introduction) announced.add(alert.point.id)
-            if (alert.speeding) warned.add(alert.point.id)
+            alertHistory.record(alert)
         }
     }
 

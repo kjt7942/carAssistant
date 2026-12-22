@@ -38,5 +38,26 @@ fun main() {
     val unknown = nextSafetyAlert(fix(0.0, 55.0), listOf(point(6, 100.0, limit = 0)), emptySet(), emptySet())!!
     check(unknown.message() == "100미터 앞 단속카메라입니다.")
     check(nextSafetyAlert(fix(0.0, 55.0, 90.0), listOf(point(7, 0.0, 100.0)), emptySet(), emptySet())?.point?.id == 7)
-    println("가상 주행 14개 검증 통과")
+    val history = SafetyAlertHistory()
+    fun revisit(north: Double, kmh: Double, bearing: Double = 0.0): SafetyAlert? {
+        val location = fix(north, kmh, bearing)
+        history.updatePosition(location.latitude, location.longitude)
+        return history.nextAlert(location, listOf(camera))
+    }
+    history.record(revisit(0.0, 70.0)!!)
+    check(revisit(550.0, 70.0, 180.0) == null)
+    repeat(3) { revisit(1_790.0, 60.0) }
+    check(revisit(550.0, 70.0, 180.0) == null)
+    // 두 번의 먼 위치라도 다음 측정값이 카메라 가까이 돌아오면 이탈로 세지 않는다.
+    revisit(1_880.0, 60.0)
+    revisit(1_900.0, 60.0)
+    check(revisit(550.0, 70.0, 180.0) == null)
+    revisit(1_860.0, 60.0)
+    revisit(1_880.0, 60.0)
+    revisit(1_900.0, 60.0)
+    val returnAlert = revisit(550.0, 70.0, 180.0)!!
+    check(returnAlert.point == camera && returnAlert.introduction && returnAlert.speeding)
+    history.record(returnAlert)
+    check(revisit(525.0, 70.0, 180.0) == null)
+    println("가상 주행 19개 검증 통과")
 }

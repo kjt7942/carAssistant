@@ -40,6 +40,41 @@ internal data class SafetyAlert(
     }
 }
 
+internal class SafetyAlertHistory {
+    private val announced = mutableSetOf<Int>()
+    private val warned = mutableSetOf<Int>()
+    private val departureFixes = mutableMapOf<SafetyPoint, Int>()
+
+    fun updatePosition(latitude: Double, longitude: Double) {
+        val longitudeScale = 111_195.0 * cos(Math.toRadians(latitude))
+        val entries = departureFixes.entries.iterator()
+        while (entries.hasNext()) {
+            val entry = entries.next()
+            val point = entry.key
+            val north = (point.latitude - latitude) * 111_195.0
+            val east = (point.longitude - longitude) * longitudeScale
+            val distant = north * north + east * east >= 1_500.0 * 1_500.0
+            val count = if (distant) entry.value + 1 else 0
+            if (count >= 3) {
+                announced.remove(point.id)
+                warned.remove(point.id)
+                entries.remove()
+            } else {
+                entry.setValue(count)
+            }
+        }
+    }
+
+    fun nextAlert(fix: DrivingFix, points: List<SafetyPoint>): SafetyAlert? =
+        nextSafetyAlert(fix, points, announced, warned)
+
+    fun record(alert: SafetyAlert) {
+        if (alert.introduction) announced.add(alert.point.id)
+        if (alert.speeding) warned.add(alert.point.id)
+        departureFixes[alert.point] = 0
+    }
+}
+
 /** GPS 진행 방향에 지점을 투영해 전방의 알림 하나를 고른다. */
 internal fun nextSafetyAlert(
     fix: DrivingFix,
