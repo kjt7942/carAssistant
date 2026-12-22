@@ -88,7 +88,7 @@ class KeepAliveService : Service() {
         if (!tracking) return
         val now = SystemClock.elapsedRealtime()
         triggered?.let { tracker.trigger(it, now) }
-        val ahead = tracker.ahead(items + listOfNotNull(triggered?.takeIf { t -> items.none { it.id == t.id } }), now)
+        val ahead = tracker.ahead(items + listOfNotNull(triggered?.takeIf { t -> items.none { it.id == t.id } }), speedKmh, now)
         ahead.firstOrNull()?.let { safetyDisplay?.invoke(it, speedKmh) }
         if (naviSpeaking()) naviUntil = now + NAVI_QUIET_MS
         if (now < naviUntil || assistantAudioBusy?.invoke() == true) return

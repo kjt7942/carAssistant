@@ -12,7 +12,7 @@ class SafetyTrackerTest {
         SafetyItem(id, "KNSafetyCode_SpeedViolationCamera", limit, meters)
     private fun hump(meters: Int, id: Int = 2) = SafetyItem(id, "KNSafetyCode_Hump", 0, meters)
     private fun step(now: Long, speed: Int, vararg items: SafetyItem) =
-        tracker.next(tracker.ahead(items.toList(), now), speed)
+        tracker.next(tracker.ahead(items.toList(), speed, now), speed)
 
     @Test fun announcesOnceThenWarnsOnceWhenSpeeding() {
         assertNull("SDK가 알리기 전에는 조용하다", step(0, 80, camera(400)))
@@ -45,10 +45,17 @@ class SafetyTrackerTest {
         tracker.delivered(step(0, 30, hump(100))!!)
         step(50_000, 0, hump(90)) // 정체로 계속 앞에 있음
         tracker.trigger(hump(80), 100_000)
-        assertNull(step(100_000, 5, hump(80)))
+        assertNull(step(100_000, 20, hump(80)))
         step(170_000, 40)
         tracker.trigger(hump(100), 171_000)
         assertTrue(step(171_000, 30, hump(100))!!.announce)
+    }
+
+    @Test fun quietWhileParkedThenAnnouncesWhenMoving() {
+        tracker.trigger(hump(60), 0)
+        assertNull(step(0, 0, hump(60)))
+        assertTrue("화면 표시도 하지 않는다", tracker.ahead(listOf(hump(60)), 9, 50_000).isEmpty())
+        assertEquals("전방 방지턱입니다.", step(100_000, 10, hump(50))!!.message())
     }
 
     @Test fun nearestFirst() {
