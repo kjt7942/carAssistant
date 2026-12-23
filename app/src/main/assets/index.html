@@ -2594,7 +2594,7 @@ html[data-dim="3"] .gd{opacity:.8}
   function safetyDraw(enabled,hasPermission){
     $('safetyRow').hidden=!(A&&A.setSafetyAlerts);
     sgMark('safetyToggle',enabled?'1':'0');
-    $('safetyHint').textContent=enabled&&!hasPermission?'정확한 위치 권한이 필요합니다':'방지턱·단속카메라·과속 안내 (내비 안내가 들리면 5분간 음성 쉼)';
+    $('safetyHint').textContent=enabled&&!hasPermission?'정확한 위치 권한이 필요합니다':'방지턱·단속카메라·과속 안내 (라디오·라이브 중, 내비 안내 뒤 5분은 화면만)';
   }
   /* 앞쪽 안전 정보가 있는 동안 1초마다 온다. 4초 동안 오지 않으면 지나간 것으로 보고 지운다 */
   var sfnT=0;

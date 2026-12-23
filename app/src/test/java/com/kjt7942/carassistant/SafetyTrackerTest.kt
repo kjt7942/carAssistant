@@ -15,16 +15,16 @@ class SafetyTrackerTest {
         tracker.next(tracker.ahead(items.toList(), speed, now), speed)
 
     @Test fun announcesOnceThenWarnsOnceWhenSpeeding() {
-        assertNull("SDK가 알리기 전에는 조용하다", step(0, 80, camera(400)))
-        tracker.trigger(camera(300), 1000)
-        val intro = step(1000, 50, camera(300))!!
+        assertNull("SDK가 알리기 전에는 조용하다", step(0, 80, camera(100)))
+        tracker.trigger(camera(100), 1000)
+        val intro = step(1000, 50, camera(100))!!
         assertEquals("전방 시속 50 단속카메라입니다.", intro.message())
         tracker.delivered(intro)
-        assertNull("제한속도와 같으면 경고하지 않는다", step(2000, 50, camera(280)))
-        val warning = step(3000, 51, camera(260))!!
+        assertNull("제한속도와 같으면 경고하지 않는다", step(2000, 50, camera(80)))
+        val warning = step(3000, 51, camera(60))!!
         assertEquals("제한속도를 초과했습니다. 속도를 줄이세요.", warning.message())
         tracker.delivered(warning)
-        assertNull(step(4000, 70, camera(240)))
+        assertNull(step(4000, 70, camera(40)))
     }
 
     @Test fun combinesIntroAndWarning() {
@@ -58,10 +58,22 @@ class SafetyTrackerTest {
         assertEquals("전방 방지턱입니다.", step(100_000, 10, hump(50))!!.message())
     }
 
+    @Test fun waitsUntil100mBelow60kmh() {
+        tracker.trigger(camera(1000), 0) // SDK는 약 1km 앞에서 알린다
+        assertTrue("화면 표시도 하지 않는다", tracker.ahead(listOf(camera(101)), 59, 1000).isEmpty())
+        assertTrue(step(2000, 59, camera(100))!!.announce)
+    }
+
+    @Test fun waitsUntil500mFrom60kmh() {
+        tracker.trigger(camera(1000), 0)
+        assertTrue(tracker.ahead(listOf(camera(501)), 60, 1000).isEmpty())
+        assertTrue(step(2000, 60, camera(500))!!.announce)
+    }
+
     @Test fun nearestFirst() {
-        tracker.trigger(camera(300), 0)
+        tracker.trigger(camera(90), 0)
         tracker.trigger(hump(50), 0)
-        assertEquals(2, step(0, 30, camera(300), hump(50))!!.item.id)
+        assertEquals(2, step(0, 30, camera(90), hump(50))!!.item.id)
     }
 
     @Test fun titles() {

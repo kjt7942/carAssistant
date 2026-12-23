@@ -366,7 +366,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        KeepAliveService.assistantAudioBusy = safetyAudioBusy
+        KeepAliveService.voiceBlocked = safetyVoiceBlocked
         KeepAliveService.safetyDisplay = safetyDisplay
 
         web = WebView(this)
@@ -449,13 +449,13 @@ class MainActivity : Activity() {
 
     private var inFront = false
     private var recognitionBusy = false
-    private val safetyAudioBusy: () -> Boolean = {
+    private val safetyVoiceBlocked: () -> Boolean = {
         recognitionBusy || liveSession != null || speakFocusHeld ||
-            k100Track != null || tts?.isSpeaking == true || inCall()
+            k100Track != null || tts?.isSpeaking == true || inCall() || soundSource == 1 // 1 = 라디오
     }
 
     private val safetyDisplay: (SafetyItem, Int) -> Unit = { item, speed ->
-        if (inFront) js("onSafetyNotice", JSONObject()
+        js("onSafetyNotice", JSONObject()
             .put("title", safetyTitle(item.code, item.limitKmh))
             .put("meters", item.meters)
             .put("speeding", item.speeding(speed)))
@@ -498,6 +498,8 @@ class MainActivity : Activity() {
         if (!btHubOk) btHubKeepTrying()
         super.onResume()
         inFront = true
+        KeepAliveService.appInFront = true
+        watchSoundSource()
         try { web.onResume() } catch (e: Exception) {}
         applyFullscreen()
         startLocation()
@@ -527,6 +529,8 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         inFront = false
+        KeepAliveService.appInFront = false
+        KeepAliveService.stopSafetySpeech()
         stopLive()
         setKeyProbe(false)
         // 화면을 벗어나면 마이크를 닫는다. 돌아와서 다시 누르면 startListening(true)가 새 세션으로 시작한다.
@@ -547,7 +551,7 @@ class MainActivity : Activity() {
         getSharedPreferences("ui", MODE_PRIVATE).getBoolean("tsOff", resources.configuration.smallestScreenWidthDp < 600)
 
     override fun onDestroy() {
-        if (KeepAliveService.assistantAudioBusy === safetyAudioBusy) KeepAliveService.assistantAudioBusy = null
+        if (KeepAliveService.voiceBlocked === safetyVoiceBlocked) KeepAliveService.voiceBlocked = null
         if (KeepAliveService.safetyDisplay === safetyDisplay) KeepAliveService.safetyDisplay = null
         stopLive()
         if (isFinishing && !isChangingConfigurations) {
@@ -2262,6 +2266,51 @@ class MainActivity : Activity() {
         }
         btHubOk = true
         return true
+    }
+
+    // ===== 차량 음원 (메인 모듈 0번) =====
+    // 라디오 앱과 같은 방식: 0번(U_APP_ID) 콜백으로 지금 소리를 내는 음원 번호를 받는다. 1이면 라디오. 헤드유닛이 아니면 -1 그대로다.
+    @Volatile private var soundSource = -1
+    private var sourceModule: android.os.IBinder? = null
+    private val sourceWatching = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val sourceBinder = object : android.os.Binder() {
+        override fun onTransact(code: Int, data: android.os.Parcel, reply: android.os.Parcel?, flags: Int): Boolean {
+            if (code != 1) return super.onTransact(code, data, reply, flags)
+            try {
+                data.enforceInterface("com.syu.ipc.IModuleCallback")
+                if (data.readInt() == 0) data.createIntArray()?.firstOrNull()?.let {
+                    soundSource = it
+                    android.util.Log.i("SafetyGuide", "차량 음원 $it")
+                }
+            } catch (e: Throwable) {}
+            return true
+        }
+    }
+
+    /** 앱이 앞에 올 때마다 부른다. 이미 받고 있으면 아무것도 하지 않고, 시동 직후 서비스가 없으면 잠시 뒤 다시 시도한다. */
+    private fun watchSoundSource() {
+        if (sourceModule?.isBinderAlive == true || !sourceWatching.compareAndSet(false, true)) return
+        soundSource = -1
+        Thread {
+            for (n in 0 until 8) {
+                if (destroyed || registerSoundSource()) break
+                try { Thread.sleep(15000) } catch (e: Throwable) {}
+            }
+            sourceWatching.set(false)
+        }.start()
+    }
+
+    private fun registerSoundSource(): Boolean {
+        val mod = radioModule(0) ?: return false
+        val d = android.os.Parcel.obtain(); val r = android.os.Parcel.obtain()
+        return try {
+            d.writeInterfaceToken("com.syu.ipc.IRemoteModule")
+            d.writeStrongBinder(sourceBinder); d.writeInt(0); d.writeInt(1)
+            mod.transact(3, d, r, 0)
+            r.readException()
+            sourceModule = mod
+            true
+        } catch (e: Throwable) { false } finally { d.recycle(); r.recycle() }
     }
 
     private val btTrying = java.util.concurrent.atomic.AtomicBoolean(false)

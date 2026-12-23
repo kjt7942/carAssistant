@@ -89,9 +89,10 @@ class KeepAliveService : Service() {
         val now = SystemClock.elapsedRealtime()
         triggered?.let { tracker.trigger(it, now) }
         val ahead = tracker.ahead(items + listOfNotNull(triggered?.takeIf { t -> items.none { it.id == t.id } }), speedKmh, now)
-        ahead.firstOrNull()?.let { safetyDisplay?.invoke(it, speedKmh) }
         if (naviSpeaking()) naviUntil = now + NAVI_QUIET_MS
-        if (now < naviUntil || assistantAudioBusy?.invoke() == true) return
+        if (!appInFront) return // 뒤에 있을 때는 지점만 기억해 두고 알리지 않는다
+        ahead.firstOrNull()?.let { safetyDisplay?.invoke(it, speedKmh) }
+        if (now < naviUntil || voiceBlocked?.invoke() == true) return
         val notice = tracker.next(ahead, speedKmh) ?: return
         player?.play(notice.message()) {
             Log.i("SafetyGuide", "읽음 ${notice.item.meters}m ${speedKmh}km/h: ${notice.message()}")
@@ -128,7 +129,9 @@ class KeepAliveService : Service() {
         const val NOTIF_ID = 1001
         internal const val ACTION_REFRESH_SAFETY = "com.kjt7942.carassistant.REFRESH_SAFETY"
         private var current: KeepAliveService? = null
-        internal var assistantAudioBusy: (() -> Boolean)? = null
+        internal var appInFront = false
+        /** 참이면 음성 없이 화면으로만 알린다(비서 음성·라이브 대화·통화·라디오). */
+        internal var voiceBlocked: (() -> Boolean)? = null
         internal var safetyDisplay: ((SafetyItem, Int) -> Unit)? = null
         private const val NAVI_QUIET_MS = 5 * 60_000L // 내비 안내가 들린 뒤 우리 음성을 쉬는 시간
 

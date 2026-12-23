@@ -47,12 +47,14 @@ internal class SafetyTracker {
     /**
      * 다루는 중인 앞쪽 항목을 가까운 순서로 준다. 한동안 보이지 않은 항목은 잊어, 다시 지날 때 또 알린다.
      * 주차·신호 대기처럼 거의 멈춰 있으면 비워 두고, 다시 달리면 그때 알린다.
+     * 시내에서 너무 일찍 알리지 않도록 느리면 100m, 빠르면 500m 안에 들어온 것만 준다.
      */
     fun ahead(items: List<SafetyItem>, speedKmh: Int, now: Long): List<SafetyItem> {
         for (item in items) seen[item.id]?.at = now
         seen.values.removeAll { now - it.at > FORGET_MS }
         if (speedKmh < MIN_SPEED_KMH) return emptyList()
-        return items.filter { it.id in seen && it.meters >= 0 }.sortedBy { it.meters }
+        val range = if (speedKmh < FAST_KMH) SLOW_RANGE_M else FAST_RANGE_M
+        return items.filter { it.id in seen && it.meters in 0..range }.sortedBy { it.meters }
     }
 
     fun next(ahead: List<SafetyItem>, speedKmh: Int): SafetyNotice? {
@@ -73,5 +75,8 @@ internal class SafetyTracker {
     private companion object {
         const val FORGET_MS = 60_000L
         const val MIN_SPEED_KMH = 10
+        const val FAST_KMH = 60
+        const val SLOW_RANGE_M = 100
+        const val FAST_RANGE_M = 500
     }
 }
